@@ -75,3 +75,36 @@ Trial containers on a test bridge, then removed. Raw logs: SYSTEMS `research/myn
   - A qgroup limit set from the host is enforced (EDQUOT).
 - **CCCC 0.4.60 runs in an unprivileged container.** The daemon, a group with a scope attached, and a custom seat all ran (`running: true`).
   - Nothing restarts after a container reboot. Production needs a unit or a context script for `cccc daemon start` plus `cccc group start`.
+
+## 7. Tenant network for trusted users (T117, 2026-11-24, lxc-7550)
+Evidence: SYSTEMS research/mynebula/lxc-tenant/RESULTS-NET.md.
+### Tenant containers (trusted-user network)
+
+Tenant LXC guests live on `tenant-br0` (10.20.0.0/24, gw .1) via vnet
+`tenant-net` (VN_MAD=dummy, cluster 101) and template `tenant-lxc`.
+Isolation is nftables-only and fail-closed:
+
+- `tenant-nft.service` loads `/etc/tenant-nft/tenant.nft` (tables `inet
+  tenant` + `bridge tenant`) BEFORE `lxc.service`; only then does it bring
+  `tenant-br0` up with 10.20.0.1/24. If the unit fails, the bridge stays
+  down and no tenant traffic can flow.
+- `table bridge tenant`: forward drops everything on tenant-br0
+  (container-to-container isolation); input jumps `antispoof` then drops
+  the rest — a port with no anti-spoof entry gets nothing.
+- `tenant-antispoof.timer` (15 s) rebuilds `antispoof` from
+  `/var/lib/lxc/one-*/config`; OpenNebula lease MACs encode the IPv4
+  (`02:00:<ip-hex>`), so MAC+IP are enforced per port (ether/ip/arp
+  saddr). Entries vanish automatically when a container terminates.
+- `inet tenant` input: only established/related + DNS :53 to 10.20.0.1;
+  everything else from tenant-br0 dropped (v4+v6). Forward: established
+  allowed; private/link-local/multicast/tailnet destinations denied;
+  new tcp/udp/icmp allowed; masquerade only out `enp3s0`.
+- DNS: systemd-resolved `DNSStubListenerExtra=10.20.0.1`; containers use
+  static addressing from context (no DHCP on tenant-br0).
+- Never enable `nftables.service` (`/etc/nftables.conf` flushes the whole
+  ruleset) and never `flush ruleset` — Tailscale and lxc tables must stay.
+- Caveat: a container that changes its MAC can briefly poison the bridge
+  FDB for the victim's MAC (seconds, self-healing); its own traffic is
+  still dropped by anti-spoof.
+
+- Follow-up: close the 1–2 s MAC-spoof FDB flap by having the reconciler set `learning off` and a static FDB entry per tenant port.
