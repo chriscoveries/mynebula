@@ -38,3 +38,40 @@ onemarketapp export <app> <name> -d <lxc image ds>
   - Unprivileged works on Ubuntu 24.04 with `kernel.apparmor_restrict_unprivileged_userns=1`, because root starts the container (uid_map `0 600100001 65536`).
 - **Limits:** OpenNebula `MEMORY`/`CPU` are enforced as cgroup v2 `memory.max` and `cpu.weight`. `free` inside a container shows the host VM's memory (no lxcfs); that's display only.
 - **Known cosmetic issue:** `netplan-configure.service` fails inside containers (udev reload), so `systemctl is-system-running` reports `degraded`.
+
+## 6. Per-customer containers: what was measured (T114, 2026-11-24, lxc-7550)
+Trial containers on a test bridge, then removed. Raw logs: SYSTEMS `research/mynebula/lxc-trial/RESULTS.md`.
+
+- **Security groups are not enforced as built** (`bridge`/`dummy` vnets; `fw`, the one driver the SG code binds to, is untested for LXC NICs).
+  - `SGDriver` binds only `VN_MAD='fw'` (`vnm/sg_driver.rb:27`, `vnm/fw/post:43-51`), and `bridge/update_sg` is `exit 0`.
+  - The SG rules use `-m physdev`, which needs `br_netfilter`. The driver never loads it, and it is not loaded on lxc-7550.
+  - The SGs are recorded on the NIC, but no firewall state is created.
+- **Isolation that works: an nft bridge-family drop per tenant bridge.**
+  - `table bridge iso { chain forward { type filter hook forward priority 0; meta ibrname "<bridge>" drop } }`
+  - It blocks ICMP, TCP, ARP and IPv6 link-local in both directions.
+  - **It is not anti-spoofing.** While A held B's IP and then B's MAC, A still couldn't reach B, but the host lost B (ARP conflict), so A can disrupt or hijack B's traffic to the gateway. Each veth needs an IP/MAC binding (nft bridge `ether saddr`/`ip saddr` per port); untested.
+  - It survives a container reboot (veth replug) and covers a new container with no manual step.
+  - The gateway, egress and DNS still work.
+  - **It is runtime-only.** Persist it (nftables.conf or a unit) or it is gone after an LXC host VM reboot.
+- **Outward reach is the real gap.** An isolated container still reaches:
+  - everything on the LXC host VM (sshd 22, node_exporter 9100, rpcbind 111);
+  - the node's NAT network 192.168.122.0/24;
+  - **tailnet peers (firestar, ci-2604), as lxc-7550**, through its masquerade. The log records them as reachable but doesn't say which probe was used.
+
+  This needs inet forward and input rules per tenant subnet before a real customer: allow the gateway's DNS/DHCP, deny the host VM's services, RFC1918 and 100.64.0.0/10, and allow the internet.
+- **The UID range is shared.** Every unprivileged container maps to the same host range (`0 600100001 65536`, from lxcrc). Separation rests on mount and PID namespaces, not on UIDs. A per-tenant idmap would be firmer; it is untested.
+- **The bridge driver gives no gateway or NAT.** The trial set them up by hand on lxc-7550.
+- **btrfs per matter:**
+  - **Setup:**
+    - a btrfs filesystem made outside the container, mounted `user_subvol_rm_allowed`;
+    - one subvolume per matter, chowned to the mapped root uid;
+    - bound in through an `LXC_PROFILES` profile, never the top level.
+  - **Two gotchas:**
+    - with `lxc.rootfs.path = dir:`, the mount destination must be **relative** (`srv/matter-a`). An absolute path is silently ignored, with only a WARN in the trace log.
+    - `onevm reboot` does not regenerate the LXC config. Use undeploy plus resume.
+  - **What works inside:** subvolume create, snapshot, read-only snapshot and delete.
+  - **What fails with EPERM** (needs CAP_SYS_ADMIN in the init userns): list, show, send and quota rescan. Backup (`send`) therefore runs on the host VM.
+  - Deleting a read-only snapshot fails with `Read-only file system` (a different cause; `property set ro false` first may work, untested).
+  - A qgroup limit set from the host is enforced (EDQUOT).
+- **CCCC 0.4.60 runs in an unprivileged container.** The daemon, a group with a scope attached, and a custom seat all ran (`running: true`).
+  - Nothing restarts after a container reboot. Production needs a unit or a context script for `cccc daemon start` plus `cccc group start`.
