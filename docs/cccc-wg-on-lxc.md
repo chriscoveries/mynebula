@@ -222,7 +222,7 @@ Upgrade one group first, then the rest.
 - The group was restored from its tarball and is `[running]`.
 
 **Still open for v2:**
-- The image's `ubuntu` user is in the `sudo` group. Remove or lock it in the template.
+- Done: the image's `ubuntu` user is removed from `sudo` and locked with a nologin shell by `wg-install.sh`. Also applied to wg-test-1.
 - `lxc.apparmor.profile=unconfined` comes from the tenant-lxc template. Test the default confined profile.
 - Coordination path to firestar's cccc: one port-scoped allow rule in `lxc-7550`'s nft.
 - Resize `lxc-7550` (it's 16 GB / 4 vCPU today) before real groups arrive.

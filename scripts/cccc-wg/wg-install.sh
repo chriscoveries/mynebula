@@ -17,6 +17,8 @@ tar -xzf "$tarball" -C "$work" --strip-components=1
 got=$(sha256sum "$work/cccc" | cut -d' ' -f1)
 [[ $got == "$want" ]] || { echo "binary sha mismatch: $got" >&2; exit 1; }
 install -m 0755 -o root -g root "$work/cccc" /usr/local/bin/cccc
+# No sudo-capable login users besides root (eagle #209): the image ships "ubuntu" in sudo.
+if id ubuntu >/dev/null 2>&1; then gpasswd -d ubuntu sudo >/dev/null 2>&1 || true; usermod -L -s /usr/sbin/nologin ubuntu; fi
 id cccc >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/cccc --shell /bin/bash cccc
 install -d -m 0750 -o cccc -g cccc /var/lib/cccc/home /srv/wg
 install -d -m 0755 /etc/cccc-wg
