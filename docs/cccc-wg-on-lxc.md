@@ -223,7 +223,7 @@ Upgrade one group first, then the rest.
 
 **Still open for v2:**
 - Done: the image's `ubuntu` user is removed from `sudo` and locked with a nologin shell by `wg-install.sh`. Also applied to wg-test-1.
-- `lxc.apparmor.profile=unconfined` comes from the tenant-lxc template. Test the default confined profile.
+- Done (21:55Z): `lxc.apparmor.profile=generated` replaces `unconfined`. The `cccc-wg` template (id 9) and wg-test-1 now run under LXC's generated per-container profile, in **enforce** mode. Boot, the `/srv/wg` bind mount, the cccc daemon and the group all work, and the only failed unit is the known cosmetic netplan one. `tenant-lxc` (id 7) still has `unconfined`: that's T117's design, changed only with that owner.
 - Coordination path to firestar's cccc: one port-scoped allow rule in `lxc-7550`'s nft.
 - Resize `lxc-7550` (it's 16 GB / 4 vCPU today) before real groups arrive.
 - Harness sign-in: the owner's question A.
