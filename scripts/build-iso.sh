@@ -4,6 +4,8 @@ set -Eeuo pipefail
 usage() {
   cat >&2 <<'EOF'
 Usage:
+  bash scripts/build-iso.sh --universal ORIGINAL_UBUNTU_26.04_SERVER.iso \
+    build/nebula-universal-AUTO-WIPES.iso --yes-i-understand-disks-will-be-erased
   bash scripts/build-iso.sh ORIGINAL_UBUNTU_26.10_SERVER.iso \
     build/HOST/autoinstall.yaml build/HOST/HOST-AUTO-WIPES.iso \
     --yes-i-understand-disks-will-be-erased
@@ -14,6 +16,69 @@ EOF
 }
 if [[ $# -ne 4 || "$4" != "--yes-i-understand-disks-will-be-erased" ]]; then
   usage; exit 2
+fi
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [[ "$1" == --universal ]]; then
+  BASE="$(realpath -e "$2")"
+  OUT="$(realpath -m "$3")"
+  [[ -f "$BASE" && "$OUT" == *AUTO-WIPES.iso && ! -e "$OUT" ]] || { usage; exit 2; }
+  . /etc/os-release
+  [[ "$ID" == ubuntu && "$VERSION_ID" == 26.04 && "$(dpkg --print-architecture)" == amd64 ]] || {
+    echo 'Universal build requires an Ubuntu 26.04 amd64 build VM' >&2; exit 2;
+  }
+  umask 077
+  TMP="$(mktemp -d)"
+  trap 'rm -rf "$TMP"' EXIT
+  mkdir -p "$(dirname "$OUT")" "$TMP/media/wifi-offline/partial"
+  xorriso -osirrox on -indev "$BASE" \
+    -extract /.disk/info "$TMP/base-info" -extract /boot/grub/grub.cfg "$TMP/grub.cfg"
+  grep -Eq '^Ubuntu-Server 26\.04([.[:space:]]|$).*amd64' "$TMP/base-info"
+  chmod u+w "$TMP/grub.cfg"
+  python3 "$SCRIPT_DIR/patch-grub.py" "$TMP/grub.cfg"
+  python3 "$SCRIPT_DIR/render-autoinstall.py" --universal --output "$TMP/media/autoinstall.json"
+  cp "$SCRIPT_DIR"/{installer-media.py,firstboot-node.sh,apply-host-policy.sh,verify-node.sh,verify-installer-units.sh,mynebula-firstboot.service} "$TMP/media/"
+  cp "$SCRIPT_DIR"/../config/{52mynebula-unattended,99-mynebula.conf,90-mynebula-admin} "$TMP/media/"
+  unit_root=$TMP/unit-root
+  install -d "$unit_root"/{usr/lib/systemd,etc/systemd/system,usr/local/sbin}
+  cp -a /usr/lib/systemd/system "$unit_root/usr/lib/systemd/"
+  cp -a /etc/systemd/system/. "$unit_root/etc/systemd/system/"
+  install -m 0644 "$TMP/media/mynebula-firstboot.service" "$unit_root/etc/systemd/system/"
+  install -m 0755 "$TMP/media/firstboot-node.sh" "$unit_root/usr/local/sbin/mynebula-firstboot.sh"
+  systemctl --root="$unit_root" enable mynebula-firstboot.service
+  bash "$TMP/media/verify-installer-units.sh" "$unit_root"
+  visudo -cf "$TMP/media/90-mynebula-admin"
+  # Capture resolvable Wi-Fi dependencies even when the build VM has them.
+  apt-get -o Debug::NoLocking=true -o Dir::State::status=/dev/null \
+    -o "Dir::Cache::archives=$TMP/media/wifi-offline" \
+    --download-only --no-install-recommends -y install wpasupplicant
+  shopt -s nullglob
+  wifi_packages=("$TMP/media/wifi-offline"/wpasupplicant_*.deb)
+  [[ ${#wifi_packages[@]} -eq 1 ]]
+  rmdir "$TMP/media/wifi-offline/partial"
+  truncate -s 16M "$TMP/private.img"
+  mkfs.vfat -n MYNEBCFG "$TMP/private.img"
+  xorriso -indev "$BASE" -outdev "$TMP/node.iso" \
+    -map "$TMP/grub.cfg" /boot/grub/grub.cfg \
+    -map "$TMP/media/autoinstall.json" /autoinstall.yaml \
+    -map "$TMP/media" /mynebula \
+    -boot_image any replay -boot_image any appended_part_as=gpt -padding 0 \
+    -append_partition 3 EBD0A0A2-B9E5-4433-87C0-68B6B72699C7 "$TMP/private.img"
+  boot="$(xorriso -indev "$TMP/node.iso" -report_el_torito plain 2>&1)"
+  grep -Eq 'El Torito boot img.* BIOS ' <<<"$boot"
+  grep -Eq 'El Torito boot img.* UEFI ' <<<"$boot"
+  private_start=$(sfdisk --json "$TMP/node.iso" | jq -er '
+    .partitiontable | select(.label == "gpt" and .sectorsize == 512) |
+    .partitions[] |
+    select(.type == "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7" and .size == 32768) |
+    .start
+  ')
+  [[ "$private_start" =~ ^[0-9]+$ ]]
+  label=$(blkid -p -O "$((private_start * 512))" -S 16777216 -s LABEL -o value "$TMP/node.iso")
+  [[ "$label" == MYNEBCFG ]]
+  mv -n "$TMP/node.iso" "$OUT"
+  [[ ! -e "$TMP/node.iso" ]]
+  sha256sum "$OUT"
+  exit 0
 fi
 BASE="$1"; CFG="$2"; OUT="$3"
 [[ -f "$BASE" && -f "$CFG" ]] || { echo 'Missing ISO/config' >&2; exit 2; }
@@ -28,7 +93,6 @@ BASE="$(realpath "$BASE")"
 CFG="$(realpath "$CFG")"
 mkdir -p "$(dirname "$OUT")"
 OUT="$(realpath -m "$OUT")"
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 umask 077
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT

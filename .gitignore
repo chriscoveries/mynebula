@@ -14,5 +14,7 @@ __pycache__/
 user-data
 meta-data
 autoinstall.yaml
+private.json
+verification.json
 *.log
 .DS_Store

@@ -1,66 +1,50 @@
-# Unattended installer workflow
+# Universal Ubuntu 26.04 node installer
 
-**Warning:** A remastered ISO adds the `autoinstall` kernel argument. Booting it can automatically erase the disk that matches the config. Make a different, per-node ISO for each host. Never reuse it on another machine.
+The direct-write amd64 image starts Ubuntu autoinstall and provisions an OpenNebula 7.4.1 KVM node. It carries Ubuntu's BIOS and UEFI boot entries and an empty writable FAT partition named `MYNEBCFG`. A missing, ambiguous or already used private volume aborts installation before disk selection.
 
-## Dependencies on the ISO-building machine
+## Build the image
 
-Ubuntu/Debian: `sudo apt-get install xorriso python3-venv`; create a venv with `python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt`.
+Use an Ubuntu 26.04 amd64 build VM or the hosted installer workflow. Obtain the official Ubuntu Server 26.04 LTS ISO and verify the signed checksum. Install `xorriso`, `dosfstools`, `fdisk`, `jq`, `python3-yaml`, `systemd`, `cloud-init` and `sudo` in the build VM and refresh the signed Ubuntu apt lists. The build captures WPA supplicant with its dependencies for first boot on a Wi-Fi-only node. [Ubuntu ISO verification](https://ubuntu.com/tutorials/how-to-verify-ubuntu)
 
-Download the official **ubuntu-26.10-live-server-amd64.iso** from https://releases.ubuntu.com/26.10/ and independently check its SHA256 against https://releases.ubuntu.com/26.10/SHA256SUMS.
-
-## 1. Get exact disk identity and public SSH key
-
-On a booted rescue system/old OS, inspect `lsblk -d -o NAME,SIZE,MODEL,SERIAL,TRAN`, `udevadm info` and `scripts/preflight.sh`. Confirm the exact udev ID_SERIAL string. It must uniquely identify the OS SSD. A bad match makes installation fail or destroys an unintended disk.
-
-Prepare two private local files:
-
-- `build/host1/admin.pub`: the intended administrator's existing SSH **public** key.
-- `build/host1/password.hash`: a **SHA-512 crypt** console-recovery password hash. Generate with `openssl passwd -6`, then store only the hash in that local file.
-
-Optional: `build/host1/tailscale-auth.key` holding a short-lived, **single-use, tagged** Tailscale auth key. The token will be present in the ISO and may be retained in install/cloud-init records after boot. Keep generated ISOs private; revoke unused credentials and securely dispose of build media. For a safer mode, omit this and join the tailnet after installation.
-
-## 2. Render an exact host-specific config
-
-```bash
-.venv/bin/python scripts/render-autoinstall.py \
-  --hostname hypervisor-1 \
-  --disk-serial 'EXACT_OS_SSD_ID_SERIAL' \
-  --ssh-public-key-file build/host1/admin.pub \
-  --password-hash-file build/host1/password.hash \
-  --output build/host1/autoinstall.yaml
+```sh
+bash scripts/build-iso.sh --universal ubuntu-26.04.1-live-server-amd64.iso \
+  build/nebula-universal-AUTO-WIPES.iso --yes-i-understand-disks-will-be-erased
 ```
 
-Append `--tailscale-auth-key-file build/host1/tailscale-auth.key` for fully unattended Tailscale enrolment. The generated `autoinstall.yaml` is **private** and Git-ignored.
+Retain the printed SHA-256. The build verifies the enabled shipped systemd units against the Ubuntu 26.04 unit graph, checks both El Torito platforms, and reads back the FAT label and GPT basic-data partition type. The installer verifies the enabled units again in the actual target root before reboot. Use an actual boot to verify either firmware mode.
 
-The stock config uses a `direct` ext4 layout on that selected SSD, no swap file, OpenSSH SSH-key auth, local user `hyper`, and first-boot packages for KVM/libvirt, VFIO tools, and RDMA inspection. It leaves VM datastore drives untouched if the disk serial is correct.
+## Prepare a server
 
-## 3. Build the one-USB ISO (destructive)
+1. Obtain approval for the exact installation disk using its native udev `ID_SERIAL`. The installer selects the largest eligible writable non-USB disk when the seed omits the serial. Equal largest disks require a unique serial. Installer media and the private volume are excluded along with USB, removable and mounted disks. Supply the exact serial on a physical machine.
+2. Verify the artifact checksum and identify the intended USB stick by device serial. Write the image to that approved device with a raw image writer. This overwrites the entire USB. Reconnect it and mount its `MYNEBCFG` partition.
+3. Put `private.json` at the partition root. Obtain a short-lived, one-use tagged auth key and the two public keys. Strip public key comments. Enter values on the private volume.
 
-```bash
-bash scripts/build-iso.sh \
-  ubuntu-26.10-live-server-amd64.iso \
-  build/host1/autoinstall.yaml \
-  build/host1/hypervisor-1-AUTO-WIPES.iso \
-  --yes-i-understand-disks-will-be-erased
+```json
+{
+  "disk_serial": "EXACT_UDEV_ID_SERIAL",
+  "admin_public_key": "OPENSSH_PUBLIC_KEY_WITHOUT_COMMENT",
+  "frontend_oneadmin_public_key": "FRONTEND_PUBLIC_KEY_WITHOUT_COMMENT",
+  "tailscale_auth_key": "ONE_USE_TAGGED_AUTH_KEY",
+  "wifi": {"ssid": "OPTIONAL_NETWORK", "psk": "OPTIONAL_WPA_PASSPHRASE"}
+}
 ```
 
-Verify the ISO boot path in a disposable QEMU VM with a disposable serial and disk. Test with the same firmware mode as the real host. Write to a USB only after review and physical disk approval. **Never place this ISO on a generic boot server.**
+Omit `wifi` on wired systems. The installer discovers Ethernet devices by type and configures optional DHCP, with wired paths preferred over Wi-Fi. Before installation, it assigns a `nebula-` hostname derived from a permanent NIC MAC or the DMI serial. The installed node reads optional Wi-Fi credentials from the FAT volume and stores its persistent Netplan configuration with mode 0600. A tagged key can be supplied after local provisioning.
 
-## 4. First boot
+4. Cleanly unmount the volume and select the USB for a one-time boot. At reboot the installed disk must take priority while the private partition stays attached. The installer marks the volume after staging the installed system. A second boot from the same armed USB then stops before any storage action.
+5. Check the firstboot verification report and frontend enrollment. The node verifies the tagged tailnet connection, OpenNebula 7.4.1, oneadmin SSH and libvirt, `/dev/kvm`, the battery-gated host policy and the update policy. The frontend reads the report over SSH and registers the node in its dedicated cluster. Remove the USB after the private file has been consumed.
+6. To prepare the same stick for a separately approved install, clear its `install-complete` marker and provide a fresh private file and one-use key.
 
-Cloud-init installs KVM/libvirt packages and runs `scripts/firstboot-node.sh` (embedded in the ISO), which installs Tailscale from its Ubuntu 26.10 repository. With an embedded one-use key the host can join automatically. Without it, an operator runs `tailscale up` after first boot.
+The supplied admin public key logs in as `hyper`. SSH password authentication stays disabled, and `hyper` can run `sudo -n` for recovery even if firstboot has not completed. Use a dedicated administrator key.
 
-## 5. Handoff
+## Enrollment pending
 
-SSH to the new host over Tailscale or the management LAN, execute `scripts/verify-node.sh` from a fresh clone and follow `docs/validation.md`. Install OpenNebula host packages only after the compatibility gate in `docs/opennebula.md`.
+Firstboot installs OpenNebula, authorizes the frontend oneadmin key and applies the host policy before attempting Tailscale enrollment. If the private volume has no key, firstboot exits successfully after local verification. Its report at `/var/lib/mynebula/verification.json` shows `local_verified: true`, `tailscale: "pending"` and `verified: false`. The frontend waits for a fully verified report.
 
-## Notes
+Keep the private volume attached while enrollment is pending. Add an authorized one-use tagged key to its `private.json` and run `sudo systemctl start mynebula-firstboot.service`. If you have already enrolled the node with an authorized `tailscale up`, the same command verifies the tag, consumes the private file and reruns verification. For an independent post-reboot check, run `sudo /usr/local/sbin/mynebula-verify-node.sh --report /var/lib/mynebula/verification.json`.
 
-- This ISO-building path remasters GRUB and preserves recognised boot records using `xorriso -boot_image any replay`. It still requires real BIOS/UEFI boot validation on 26.10 before use.
-- Generated images contain a password **hash**, public SSH key, unique disk ID and possibly a sensitive auth key. Do not upload them.
-- Ubuntu's installer defaults to asking for confirmation unless `autoinstall` is on the kernel command line. This script deliberately adds it.
-- For testing with lower risk, a stock Ubuntu ISO plus separate `CIDATA` NoCloud seed allows an interactive disk-wipe confirmation.
+## Disposable proof
 
-## Running the verifier
+Boot the ISO once as a UEFI VM's CD with an empty disposable system disk, a wired NIC and nested KVM. Attach a second writable FAT disk with label `MYNEBCFG` as the private partition equivalent. Boot the installed disk with the private volume still attached. Run `frontend-autoregister.py --only-node` with the exact generated proof hostname on the approved frontend. Confirm unattended installation, tagged enrollment, media consumption, verifier success, a dedicated frontend cluster and host monitor state `on`. Run the verifier again after reboot. Complete a legacy boot separately when legacy firmware coverage is required.
 
-Use `sudo bash scripts/verify-node.sh` on the installed host. The verifier uses system libvirt access, which generally requires privileged authorization on Ubuntu 26.10.
+Retain the build digest and a redacted proof record. Delete only the disposable proof host and its empty dedicated cluster, terminate the proof VM, remove the private setup disk and remove the proof tailnet device through the approved operator route.

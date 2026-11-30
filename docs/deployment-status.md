@@ -46,5 +46,7 @@ Updated: 2026-11-23 21:25Z. Facts and measurements: [FINDINGS.md](FINDINGS.md). 
 Cap watchdog fires (`list-timers` NEXT) and MSR = 30 W; `no_turbo=1`; profile `quiet`; RAPL `energy_uj` readable; psys exporter timer; KSM settings; PCI filter; ci-2604 and lxc-7550 come back by themselves (autostart).
 
 ## Known issues (2026-11-23)
+
+The universal direct-write installer avoids the YUMI device mapper layer. It discovers the target wireless device names from sysfs on first boot, then writes a private Netplan configuration. Follow [the universal installer runbook](installer.md) for the separate UEFI and legacy validation steps.
 - **Wi-Fi:** `scripts/render-ventoy-template.py` lists five Wi-Fi interface names (`WIFI_IFACES`). netplan apply fails when a named interface is absent (NETWORK_FAIL in the installer on the Precision 7550). The 7550 was installed with a config naming only its real interfaces (wlo1/eno2). Fix before the stick is used on another machine.
 - **Live installer storage probe:** YUMI's `VentoyPart` dm device crashes the curtin storage probe. The early-command `dmsetup remove VentoyPart` is in the templates but not yet re-tested from the stick.

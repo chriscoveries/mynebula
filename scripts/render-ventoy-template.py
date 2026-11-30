@@ -28,7 +28,7 @@ PACKAGES = [
 SERVICE = """[Unit]
 Description=MyNebula first boot (Tailscale + OpenNebula node)
 Wants=network-online.target
-After=network-online.target cloud-final.service
+After=network-online.target
 ConditionPathExists=!/var/lib/mynebula/firstboot-complete
 [Service]
 Type=oneshot
@@ -48,7 +48,44 @@ HOSTNAME_CMD = (
     "sed -i \"s/\\bnebula-node\\b/$H/g\" /target/etc/hosts || true"
 )
 PLACEHOLDER = "nebula-node"
-WIFI_IFACES = ["wlp0s20f3", "wlp2s0", "wlp3s0", "wlo1", "wlan0"]
+WIFI_DISCOVERY_SOURCE = """import os
+from pathlib import Path
+import tempfile
+import yaml
+
+def configure_wifi(config_path, sys_class_net):
+    document = yaml.safe_load(config_path.read_text(encoding='utf-8'))
+    network = document['autoinstall']['network']
+    wireless = network['wifis'].pop('__discover__')
+    interfaces = sorted(
+        entry.parent.name
+        for entry in sys_class_net.glob('*/phy80211')
+        if entry.is_dir()
+    )
+    if interfaces:
+        network['wifis'] = {name: dict(wireless) for name in interfaces}
+    else:
+        network.pop('wifis', None)
+    fd, temporary = tempfile.mkstemp(prefix='.autoinstall.', dir=config_path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            yaml.safe_dump(document, stream, sort_keys=False)
+        os.replace(temporary, config_path)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+"""
+WIFI_DISCOVERY_CMD = (
+    "python3 - <<'PY'\n"
+    + WIFI_DISCOVERY_SOURCE
+    + "\nconfigure_wifi(Path('/autoinstall.yaml'), Path('/sys/class/net'))\nPY"
+)
+VENTOYPART_CLEANUP_CMD = (
+    "if [ -e /dev/mapper/VentoyPart ]; then "
+    "command -v dmsetup >/dev/null 2>&1 || "
+    "{ echo 'VentoyPart exists but dmsetup is unavailable' >&2; exit 1; }; "
+    "dmsetup remove --retry VentoyPart; fi"
+)
 # IOMMU on (GPU passthrough later), console blanks after 2 min (laptop screen/heat).
 GRUB_CMD = (
     "sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=\"/&intel_iommu=on iommu=pt consoleblank=120 cfg80211.ieee80211_regdom=AU /' /target/etc/default/grub && "
@@ -192,9 +229,9 @@ def make_config(public_keys: list[str], password_hash: str, disk_serial: str | N
         "identity": {"hostname": PLACEHOLDER, "username": "hyper", "password": password_hash},
         "ssh": {"install-server": True, "allow-pw": False, "authorized-keys": public_keys},
         "updates": "security",
-        # YUMI/Ventoy maps the whole stick partition as dm "VentoyPart"; curtin's probe crashes on it
-        # (ValueError: Invalid dep_id (disk-dm-1)). Early-commands run before block probing.
-        "early-commands": ["dmsetup remove VentoyPart || true"],
+        # Early commands run before device probing and the autoinstall file is then re-read.
+        # Remove Ventoy's unused dm mapping first; a failed removal must stop the install.
+        "early-commands": [VENTOYPART_CLEANUP_CMD],
         "late-commands": [HOSTNAME_CMD, GRUB_CMD],
         "user-data": {
             "package_update": True,
@@ -217,12 +254,11 @@ def make_config(public_keys: list[str], password_hash: str, disk_serial: str | N
         auto["network"] = {"version": 2,
             "ethernets": {"wired": {"match": {"name": "en*"}, "dhcp4": True, "optional": True,
                                     "dhcp4-overrides": {"route-metric": 100}}},
-            # networkd can't match Wi-Fi by pattern: name the usual interfaces explicitly
-            # (wlp0s20f3 = Intel CNVi AX201/AX211 on Dell Precision 75x0; the others are fallbacks).
-            "wifis": {name: {"dhcp4": True, "optional": True,
-                             "dhcp4-overrides": {"route-metric": 600},
-                             "access-points": aps}
-                      for name in WIFI_IFACES}}
+            # Subiquity's early command replaces this marker with sysfs-discovered names.
+            "wifis": {"__discover__": {"dhcp4": True, "optional": True,
+                                         "dhcp4-overrides": {"route-metric": 600},
+                                         "access-points": aps}}}
+        auto["early-commands"].append(WIFI_DISCOVERY_CMD)
         # Installed by the installer itself, so Wi-Fi works on first boot without a cable.
         auto["packages"] = ["wpasupplicant", "linux-firmware", "iw", "wireless-regdb"]
     if disk_serial:
