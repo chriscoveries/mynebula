@@ -132,6 +132,6 @@ else
     shred -u "$CONF/tailscale-auth.key"
   fi
   runuser -u oneadmin -- virsh -c qemu:///system list --all >/dev/null
+  touch "$STATE/firstboot-complete"
 fi
-touch "$STATE/firstboot-complete"
 echo "MyNebula firstboot complete: $(date -u +%FT%TZ)"

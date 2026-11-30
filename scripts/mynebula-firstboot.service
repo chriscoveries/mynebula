@@ -2,7 +2,7 @@
 Description=Provision and verify the MyNebula node
 Wants=network-online.target
 After=network-online.target cloud-final.service
-ConditionPathExists=!/var/lib/mynebula/firstboot-complete
+ConditionPathExists=!/var/lib/mynebula/verification.json
 
 [Service]
 Type=oneshot

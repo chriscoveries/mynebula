@@ -4,12 +4,14 @@
 Enroll verified, tagged peers into a dedicated OpenNebula cluster for each node.
 """
 
+import argparse
 import json
 import re
 import subprocess
 import sys
 
 TAG = "tag:nebula-node"
+NODE = re.compile(r"nebula-[0-9a-f]{12}")
 
 
 def run(cmd, user=None, check=True):
@@ -43,7 +45,7 @@ def verified(peer, name):
             "-o",
             "StrictHostKeyChecking=accept-new",
             name,
-            "test -e /var/lib/mynebula/firstboot-complete && cat /var/lib/mynebula/verification.json",
+            "cat /var/lib/mynebula/verification.json",
         ],
         user="oneadmin",
         check=False,
@@ -75,6 +77,14 @@ def verified(peer, name):
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--only-node", help="limit this invocation to the disposable proof hostname"
+    )
+    selected = parser.parse_args().only_node
+    if selected is not None and not NODE.fullmatch(selected):
+        parser.error("--only-node requires an exact generated node name")
+    ready = False
     status = json.loads(run(["tailscale", "status", "--json"]).stdout)
     for peer in status.get("Peer", {}).values():
         hostname = peer.get("HostName", "")
@@ -82,7 +92,9 @@ def main() -> int:
             TAG not in (peer.get("Tags") or [])
             or not peer.get("Online")
             or peer.get("OS") != "linux"
-            or not re.fullmatch(r"nebula-[0-9a-f]{12}", hostname)
+            or not NODE.fullmatch(hostname)
+            or selected is not None
+            and hostname != selected
         ):
             continue
         name = peer.get("DNSName", "").rstrip(".")
@@ -95,6 +107,7 @@ def main() -> int:
         if host is not None:
             if cluster is None or str(host["CLUSTER_ID"]) != str(cluster["ID"]):
                 raise ValueError("existing host is outside its dedicated cluster")
+            ready = selected is not None and verified(peer, name)
             continue
         if not verified(peer, name):
             continue
@@ -125,8 +138,9 @@ def main() -> int:
         host = named(pool("onehost", "HOST"), name)
         if host is None or str(host["CLUSTER_ID"]) != cluster_id:
             raise ValueError("new host was not assigned to its dedicated cluster")
+        ready = True
         print("verified node registered in its dedicated cluster")
-    return 0
+    return 0 if selected is None or ready else 1
 
 
 if __name__ == "__main__":
