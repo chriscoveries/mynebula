@@ -1,0 +1,78 @@
+name: Universal installer media proof
+on:
+  push:
+    branches: [proof/usb-media-937101a]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  media:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          github-token: ${{ github.token }}
+          repository: chriscoveries/mynebula
+          run-id: 46451722979
+          name: mynebula-26.04-amd64-installer
+      - name: Inspect the exact image partition table and private filesystem
+        shell: bash
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends fdisk qemu-system-x86 seabios tesseract-ocr
+          image=nebula-universal-AUTO-WIPES.iso
+          sha256sum -c installer.sha256
+          printf '%s  %s\n' d19fa1271807325dc941c727dac122111c4f18c4cded25d966495ab37e1a63bf "$image" | sha256sum --check
+          sfdisk --json "$image" | tee partition-table.json
+          size=$(jq -er '.partitiontable.sectorsize' partition-table.json)
+          start=$(jq -er '.partitiontable.partitions[] | select(.type == "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7" and .size == 32768) | .start' partition-table.json)
+          [[ "$start" =~ ^[0-9]+$ && "$size" == 512 ]]
+          label=$(blkid -p -O "$((start * size))" -S 16777216 -s LABEL -o value "$image")
+          test "$label" = MYNEBCFG
+          printf 'private_fat_volume=%s\n' "$label"
+      - name: Boot the raw image with legacy BIOS and no install target
+        shell: bash
+        run: |
+          mkdir -p proof
+          qemu-system-x86_64 -machine q35,accel=kvm:tcg -m 4096 -smp 2 \
+            -display none -vga std -no-reboot -nic none \
+            -drive if=none,id=stick,format=raw,file=nebula-universal-AUTO-WIPES.iso,readonly=on \
+            -device qemu-xhci,id=usb -device usb-storage,drive=stick,bus=usb.0,bootindex=1 \
+            -pidfile "$RUNNER_TEMP/qemu.pid" -daemonize \
+            -qmp "unix:$RUNNER_TEMP/mynebula-qmp,server=on,wait=off"
+          trap 'kill "$(cat "$RUNNER_TEMP/qemu.pid")" 2>/dev/null || true' EXIT
+          sleep 140
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import socket
+          sock = socket.socket(socket.AF_UNIX)
+          sock.settimeout(10)
+          sock.connect(str(Path(os.environ["RUNNER_TEMP"]) / "mynebula-qmp"))
+          with sock, sock.makefile("rwb") as stream:
+              json.loads(stream.readline())
+              for command, arguments in (
+                  ("qmp_capabilities", {}),
+                  ("screendump", {"filename": str(Path("proof/legacy-bios.ppm").resolve())}),
+              ):
+                  stream.write(json.dumps({"execute": command, "arguments": arguments}).encode() + b"\n")
+                  stream.flush()
+                  while True:
+                      reply = json.loads(stream.readline())
+                      if "error" in reply:
+                          raise SystemExit(str(reply["error"]))
+                      if "return" in reply:
+                          break
+          PY
+          tesseract proof/legacy-bios.ppm proof/boot-console --psm 6
+          cat proof/boot-console.txt
+          cp partition-table.json proof/
+          grep -Ei 'casper|subiquity|cloud-init|systemd.*(udev|Mounted|Kernel)' proof/boot-console.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mynebula-legacy-boot-and-fat-readback
+          path: proof/
+          if-no-files-found: error
+          retention-days: 7
