@@ -5,6 +5,7 @@ Requires PyYAML. The output may contain a Tailscale key. Never commit it.
 """
 from __future__ import annotations
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -20,6 +21,42 @@ PACKAGES = [
     "dmidecode", "driverctl", "numactl", "hwloc", "cpu-checker",
     "rdma-core", "ibverbs-utils", "infiniband-diags", "jq", "sysstat",
 ]
+
+
+def universal_config() -> dict:
+    return {"autoinstall": {
+        "version": 1,
+        "locale": "en_US.UTF-8",
+        "keyboard": {"layout": "us"},
+        "timezone": "UTC",
+        "refresh-installer": {"update": False},
+        "identity": {"hostname": "nebula-node", "username": "hyper", "password": "!"},
+        "ssh": {"install-server": True, "allow-pw": False},
+        "apt": {"fallback": "offline-install"},
+        # The early command replaces this only after native media and disk selection.
+        "storage": {
+            "layout": {"name": "direct", "match": {"path": "/dev/mynebula-invalid"}},
+            "swap": {"size": 0},
+        },
+        "early-commands": [["python3", "/cdrom/mynebula/installer-media.py", "prepare"]],
+        "late-commands": [
+            "install -d -m 0700 /target/etc/mynebula",
+            "install -d -m 0755 /target/usr/local/lib/mynebula",
+            "install -m 0644 /cdrom/mynebula/installer-media.py /target/usr/local/lib/mynebula/",
+            "install -m 0755 /cdrom/mynebula/firstboot-node.sh /target/usr/local/sbin/mynebula-firstboot.sh",
+            "install -m 0755 /cdrom/mynebula/apply-host-policy.sh /target/usr/local/sbin/mynebula-apply-host-policy.sh",
+            "install -m 0755 /cdrom/mynebula/verify-node.sh /target/usr/local/sbin/mynebula-verify-node.sh",
+            "install -m 0644 /cdrom/mynebula/mynebula-firstboot.service /target/etc/systemd/system/",
+            "cp -a /cdrom/mynebula/wifi-offline /target/usr/local/lib/mynebula/",
+            "install -m 0644 /cdrom/mynebula/52mynebula-unattended /target/etc/apt/apt.conf.d/",
+            "install -d -m 0755 /target/etc/needrestart/conf.d",
+            "install -m 0644 /cdrom/mynebula/99-mynebula.conf /target/etc/needrestart/conf.d/",
+            "touch /target/etc/mynebula/private-media",
+            "systemctl --root=/target enable mynebula-firstboot.service",
+            "python3 /cdrom/mynebula/installer-media.py mark-installed",
+        ],
+        "shutdown": "reboot",
+    }}
 
 
 def read_one(path: str) -> str:
@@ -79,14 +116,26 @@ def make_config(hostname: str, disk_serial: str, public_key: str,
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--hostname", required=True)
-    p.add_argument("--disk-serial", required=True, help="exact ID_SERIAL; erases the matching disk")
-    p.add_argument("--ssh-public-key-file", required=True)
-    p.add_argument("--password-hash-file", required=True)
+    p.add_argument("--universal", action="store_true", help="render a secret-free 26.04 template")
+    p.add_argument("--hostname")
+    p.add_argument("--disk-serial", help="exact ID_SERIAL; erases the matching disk")
+    p.add_argument("--ssh-public-key-file")
+    p.add_argument("--password-hash-file")
     p.add_argument("--tailscale-auth-key-file", help="optional one-use key embedded in ISO")
     p.add_argument("--output", required=True, help="private build/HOST/autoinstall.yaml")
     a = p.parse_args()
     try:
+        inputs = (a.hostname, a.disk_serial, a.ssh_public_key_file, a.password_hash_file)
+        if a.universal:
+            if any(inputs) or a.tailscale_auth_key_file:
+                raise ValueError("universal configuration takes credentials from private media")
+            output = Path(a.output)
+            with output.open("x", encoding="utf-8") as handle:
+                json.dump(universal_config(), handle, indent=2)
+                handle.write("\n")
+            return 0
+        if not all(inputs):
+            raise ValueError("per-host configuration requires a hostname, disk serial, SSH key and hash")
         token = None
         if a.tailscale_auth_key_file:
             keypath = Path(a.tailscale_auth_key_file)

@@ -1,0 +1,54 @@
+name: Universal 26.04 installer
+
+on:
+  push:
+    branches: [sol/universal-26.04-node]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test, verify the Ubuntu source and build
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/installer"
+          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/installer:/out" \
+            -e PYTHONDONTWRITEBYTECODE=1 ubuntu:26.04 bash -euo pipefail -c '
+              apt-get update -q
+              apt-get install -y -q --no-install-recommends ca-certificates curl \
+                dosfstools gpgv ubuntu-keyring xorriso python3-yaml
+              cd /src
+              python3 -m unittest discover -s tests -v
+              cd /out
+              release=https://releases.ubuntu.com/resolute
+              image=ubuntu-26.04.1-live-server-amd64.iso
+              for name in SHA256SUMS SHA256SUMS.gpg "$image"; do
+                curl --fail --location --retry 4 --retry-all-errors \
+                  --max-time 900 --output "$name" "$release/$name"
+              done
+              gpgv --keyring /usr/share/keyrings/ubuntu-archive-keyring.gpg SHA256SUMS.gpg SHA256SUMS
+              awk -v name="$image" '"'"'$2 == "*" name || $2 == name {print; found += 1}
+                END {if (found != 1) exit 1}'"'"' SHA256SUMS | sha256sum --check --strict
+              bash /src/scripts/build-iso.sh --universal "$image" \
+                nebula-universal-AUTO-WIPES.iso --yes-i-understand-disks-will-be-erased
+              sha256sum nebula-universal-AUTO-WIPES.iso > installer.sha256
+              chmod a+r nebula-universal-AUTO-WIPES.iso installer.sha256
+            '
+          cat "$RUNNER_TEMP/installer/installer.sha256" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mynebula-26.04-amd64-installer
+          path: |
+            ${{ runner.temp }}/installer/nebula-universal-AUTO-WIPES.iso
+            ${{ runner.temp }}/installer/installer.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

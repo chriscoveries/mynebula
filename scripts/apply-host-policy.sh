@@ -1,15 +1,16 @@
 #!/bin/sh
 # Apply mynebula host policy (docs/host-policy.md) on a node. Idempotent; run as root.
-# CPU_CAP_W: /etc/mynebula/host.env override wins, else default 30 on laptop-class hosts (battery present), unset (no cap) otherwise.
+# CPU_CAP_W: optional laptop override, default 30 W when a battery is present.
 set -eu
 log(){ echo "apply-host-policy: $*"; }
-is_laptop(){ ls /sys/class/power_supply/BAT* >/dev/null 2>&1; }
+is_laptop(){ grep -qxF Battery /sys/class/power_supply/*/type 2>/dev/null; }
 # Per-host overrides (e.g. CPU_CAP_W=20); laptop defaults below still apply when unset
 [ -f /etc/mynebula/host.env ] && . /etc/mynebula/host.env
 
-# 1. Power cap (laptops only unless CPU_CAP_W is set)
-if [ -z "${CPU_CAP_W:-}" ] && is_laptop; then CPU_CAP_W=30; fi
-if [ -n "${CPU_CAP_W:-}" ]; then
+# 1. Power cap applies only with a battery.
+if is_laptop; then
+  CPU_CAP_W=${CPU_CAP_W:-30}
+  case "$CPU_CAP_W" in ''|*[!0-9]*) log "CPU cap must be numeric"; exit 1;; esac
   cat > /usr/local/sbin/mynebula-cpu-cap <<'S'
 #!/bin/sh
 # Re-applied by timer: thermald/firmware rewrite RAPL limits after boot. Logs only on drift.
@@ -39,7 +40,7 @@ S
   fi
   log "CPU cap ${CPU_CAP_W} W (timer)"
 else
-  log "no battery and CPU_CAP_W unset: no CPU cap"
+  log "no battery: no laptop CPU cap"
 fi
 
 # 1b. No turbo on laptops (owner policy: quiet over fast; runtime value + tmpfiles persistence)
@@ -47,6 +48,15 @@ if is_laptop && [ -w /sys/devices/system/cpu/intel_pstate/no_turbo ]; then
   printf 'w /sys/devices/system/cpu/intel_pstate/no_turbo - - - - 1\n' > /etc/tmpfiles.d/mynebula-no-turbo.conf
   systemd-tmpfiles --create /etc/tmpfiles.d/mynebula-no-turbo.conf || log "no_turbo tmpfiles unsupported"
   log "no_turbo=$(cat /sys/devices/system/cpu/intel_pstate/no_turbo)"
+elif is_laptop && [ -w /sys/devices/system/cpu/cpufreq/boost ]; then
+  printf 'w /sys/devices/system/cpu/cpufreq/boost - - - - 0\n' > /etc/tmpfiles.d/mynebula-no-turbo.conf
+  systemd-tmpfiles --create /etc/tmpfiles.d/mynebula-no-turbo.conf
+fi
+
+if is_laptop && [ -w /sys/firmware/acpi/platform_profile ] &&
+   grep -qw quiet /sys/firmware/acpi/platform_profile_choices; then
+  printf 'w /sys/firmware/acpi/platform_profile - - - - quiet\n' > /etc/tmpfiles.d/mynebula-quiet.conf
+  systemd-tmpfiles --create /etc/tmpfiles.d/mynebula-quiet.conf
 fi
 
 # 1c. energy_performance_preference=balance_power on laptops (gentler freq ramps, fewer fan starts)

@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
-# READ-ONLY acceptance checks after the Ubuntu 26.10 host first boots.
-set -u
+# Acceptance checks after the Ubuntu 26.04 host first boots.
+set -Eeuo pipefail
 if [[ "$EUID" -ne 0 ]]; then
   echo 'Run as root: sudo bash scripts/verify-node.sh' >&2
+  exit 2
+fi
+report=
+if [[ $# -eq 2 && "$1" == --report ]]; then
+  report=$2
+elif [[ $# -ne 0 ]]; then
+  echo 'Usage: verify-node.sh [--report /var/lib/mynebula/verification.json]' >&2
   exit 2
 fi
 failed=0
@@ -12,23 +19,57 @@ check() {
     printf 'PASS %s\n' "$label"
   else
     printf 'FAIL %s\n' "$label"
-    failed=$((failed+1))
+    failed=$((failed + 1))
   fi
 }
 . /etc/os-release
-if [[ "$ID" == ubuntu && "$VERSION_ID" == 26.10 ]]; then
-  echo 'PASS Ubuntu 26.10'
+if [[ "$ID" == ubuntu && "$VERSION_ID" == 26.04 ]]; then
+  echo 'PASS Ubuntu 26.04'
 else
-  echo 'FAIL Ubuntu 26.10'
-  failed=$((failed+1))
+  echo 'FAIL Ubuntu 26.04'
+  failed=$((failed + 1))
 fi
-check 'Linux 7.3-series kernel' bash -c '[[ "$(uname -r)" == 7.3.* ]]'
-check 'KVM device exists' test -e /dev/kvm
+node_version=$(dpkg-query -W -f='${Version}' opennebula-node-kvm 2>/dev/null || true)
+if [[ "$node_version" =~ ^([0-9]+:)?7\.4\.1([+~-][A-Za-z0-9.+~:-]+)?$ ]]; then
+  echo 'PASS OpenNebula KVM node 7.4.1'
+else
+  echo 'FAIL OpenNebula KVM node 7.4.1'
+  failed=$((failed + 1))
+fi
+check 'KVM character device exists' test -c /dev/kvm
 check 'SSH active' systemctl is-active --quiet ssh
-check 'libvirt available' command -v virsh
-check 'QEMU libvirt connection' virsh -c qemu:///system list --all
+check 'oneadmin QEMU libvirt connection' runuser -u oneadmin -- virsh -c qemu:///system list --all
+check 'Frontend oneadmin SSH key' grep -qxF -f /etc/mynebula/frontend-oneadmin.pub /var/lib/one/.ssh/authorized_keys
 check 'Tailscale daemon active' systemctl is-active --quiet tailscaled
-check 'Tailscale enrolled' tailscale status
+check 'Tagged Tailscale enrollment' bash -o pipefail -c '
+  tailscale status --json | jq -e '\''
+    .BackendState == "Running" and ((.Self.Tags // []) | index("tag:nebula-node") != null)
+  '\''
+'
+check 'Private file consumed' test -f /var/lib/mynebula/private-media-consumed
+update_policy() {
+  local config origins package
+  config=$(apt-config dump) || return 1
+  origins=$(grep -E '^Unattended-Upgrade::(Allowed-Origins|Origins-Pattern):: ' <<<"$config") || return 1
+  [[ "$origins" == 'Unattended-Upgrade::Origins-Pattern:: "origin=Ubuntu,archive=${distro_codename}-security";' ]] || return 1
+  grep -Fxq 'Unattended-Upgrade::Automatic-Reboot "false";' <<<"$config" || return 1
+  for package in linux- opennebula libvirt qemu ovmf seabios edk2 swtpm virtiofsd; do
+    grep -Fxq "Unattended-Upgrade::Package-Blacklist:: \"^$package\";" <<<"$config" || return 1
+  done
+  grep -Fxq "\$nrconf{restart} = 'l';" /etc/needrestart/conf.d/99-mynebula.conf
+}
+check 'Security-only updates and manual restart policy' update_policy
+check 'Automatic security update timer enabled' systemctl is-enabled --quiet apt-daily-upgrade.timer
+if grep -qxF Battery /sys/class/power_supply/*/type 2>/dev/null; then
+  battery=true
+  check 'Laptop CPU cap timer active' systemctl is-active --quiet mynebula-cpu-cap.timer
+else
+  battery=false
+  if systemctl is-active --quiet mynebula-cpu-cap.timer; then
+    echo 'FAIL Laptop CPU cap active without a battery'
+    failed=$((failed + 1))
+  fi
+fi
 if [[ -d /sys/kernel/iommu_groups ]] && find /sys/kernel/iommu_groups -type l | grep -q .; then
   echo 'PASS IOMMU groups present'
 else
@@ -36,4 +77,17 @@ else
 fi
 echo "Kernel: $(uname -r)"
 echo "Failed checks: $failed"
-exit "$((failed > 0))"
+if [[ "$failed" -ne 0 ]]; then
+  exit 1
+fi
+if [[ -n "$report" ]]; then
+  temp=$(mktemp "$(dirname "$report")/.verification.XXXXXXXX")
+  trap 'unlink "$temp" 2>/dev/null || true' EXIT
+  jq -n --arg os "$VERSION_ID" --arg pkg "$node_version" --argjson battery "$battery" '
+    {verified: true, ubuntu: $os, opennebula: $pkg, battery: $battery,
+     kvm: true, oneadmin: true, tagged_tailnet: true, private_media_consumed: true,
+     update_policy: true}
+  ' >"$temp"
+  chmod 0644 "$temp"
+  mv -T "$temp" "$report"
+fi

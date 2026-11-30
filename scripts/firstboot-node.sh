@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # MyNebula first boot (run by mynebula-firstboot.service until it succeeds once).
-# Steps: SSH + libvirt up, Tailscale join (tagged), OpenNebula 7.4 KVM node packages,
-# frontend oneadmin public key, scrub the Tailscale key from install records.
+# Provision the node, verify enrollment and consume its private setup file.
 set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive
 [[ "$EUID" -eq 0 ]] || { echo 'First boot requires root' >&2; exit 1; }
@@ -13,21 +12,49 @@ esac
 CODENAME="${VERSION_CODENAME:?}"
 STATE=/var/lib/mynebula
 CONF=/etc/mynebula
+LIB=/usr/local/lib/mynebula
+TAG=tag:nebula-node
 install -d -m 0755 "$STATE" /etc/apt/keyrings
-# Hostname: the installer's late-command sets it, but cloud-init may have reset it from identity.
+private=false
+if [[ -e "$CONF/private-media" ]]; then
+  private=true
+  trap 'unlink /run/mynebula/auth.key 2>/dev/null || true' EXIT
+  if [[ ! -e "$STATE/tailscale-done" ]]; then
+    python3 "$LIB/installer-media.py" stage
+  fi
+  if [[ -s /etc/netplan/70-mynebula-wifi.yaml && ! -e "$STATE/wifi-ready" ]]; then
+    if ! command -v wpa_supplicant >/dev/null; then
+      apt-get --no-download --no-install-recommends install -y "$LIB"/wifi-offline/*.deb
+    fi
+    if ! netplan apply >/dev/null 2>&1; then
+      echo 'Private Wi-Fi configuration could not be applied' >&2
+      exit 1
+    fi
+    touch "$STATE/wifi-ready"
+  fi
+fi
 if [[ "$(hostname)" == nebula-node ]]; then
-  NIC=$(for d in /sys/class/net/*; do [[ -e $d/device ]] && basename "$d"; done | sort | head -1)
-  H="nebula-$(tr -d ':' < "/sys/class/net/$NIC/address" | tail -c 7)"
+  read -r machine_id </etc/machine-id
+  [[ "$machine_id" =~ ^[0-9a-f]{32}$ ]]
+  H="nebula-${machine_id:0:12}"
   hostnamectl set-hostname "$H"
   sed -i "s/\bnebula-node\b/$H/g" /etc/hosts
 fi
-echo "MyNebula firstboot start: $(date -u +%FT%TZ) host=$(hostname)"
+echo "MyNebula firstboot start: $(date -u +%FT%TZ)"
 
-# Wait for working DNS + HTTPS (the unit already orders after network-online).
+network_ready=false
 for _ in $(seq 1 30); do
-  curl -fsS -o /dev/null https://pkgs.tailscale.com/ && break
+  if timeout 5 getent ahosts pkgs.tailscale.com >/dev/null; then
+    network_ready=true
+    break
+  fi
   sleep 10
 done
+"$network_ready"
+if ! command -v curl >/dev/null || ! command -v jq >/dev/null || ! command -v gpg >/dev/null; then
+  apt-get -o Acquire::Retries=2 update -q
+  apt-get install -y -q ca-certificates curl gnupg jq
+fi
 
 systemctl enable --now ssh
 printf 'vfio\nvfio-pci\n' > /etc/modules-load.d/mynebula-vfio.conf
@@ -42,20 +69,31 @@ if [[ ! -e "$STATE/tailscale-done" ]]; then
   apt-get update -q
   apt-get install -y -q tailscale
   systemctl enable --now tailscaled
-  if [[ -s "$CONF/tailscale-auth.key" ]]; then
-    TAGS=$(cat "$CONF/tailscale-tags" 2>/dev/null || echo tag:nebula-node)
-    if ! tailscale up --auth-key="file:$CONF/tailscale-auth.key" --hostname="$(hostname)" \
-         --advertise-tags="$TAGS" --accept-dns=false --ssh=false; then
-      # Key not allowed to use the tag: join untagged; the frontend also enrols nebula-* hosts.
-      echo "tailscale up with $TAGS failed; retrying untagged" >&2
-      tailscale up --reset --auth-key="file:$CONF/tailscale-auth.key" --hostname="$(hostname)" \
-        --accept-dns=false --ssh=false
-    fi
-    touch "$STATE/tailscale-done"
+  auth="$CONF/tailscale-auth.key"
+  if "$private"; then
+    auth=/run/mynebula/auth.key
+  fi
+  if tailscale status --json | jq -e --arg tag "$TAG" '
+      .BackendState == "Running" and ((.Self.Tags // []) | index($tag) != null)
+    ' >/dev/null; then
+    :
+  elif [[ -s "$auth" ]]; then
+    tailscale up --auth-key="file:$auth" --hostname="$(hostname)" \
+      --advertise-tags="$TAG" --accept-dns=false --ssh=false --timeout=60s
+    tailscale status --json | jq -e --arg tag "$TAG" '
+      .BackendState == "Running" and ((.Self.Tags // []) | index($tag) != null)
+    ' >/dev/null
+  elif "$private"; then
+    echo 'Tagged enrollment requires the private media key' >&2
+    exit 1
   else
     echo 'No Tailscale key on this node: run "tailscale up" by hand' >&2
-    touch "$STATE/tailscale-manual"
+    exit 1
   fi
+  touch "$STATE/tailscale-done"
+fi
+if "$private" && [[ ! -e "$STATE/private-media-consumed" ]]; then
+  python3 "$LIB/installer-media.py" consume
 fi
 
 # --- OpenNebula 7.4 KVM node -------------------------------------------------
@@ -64,8 +102,16 @@ if [[ ! -e "$STATE/one-node-done" ]]; then
   echo "deb [signed-by=/etc/apt/keyrings/opennebula.gpg] https://downloads.opennebula.io/repo/7.4/Ubuntu/${ONE_UBUNTU} stable opennebula" \
     > /etc/apt/sources.list.d/opennebula.list
   apt-get update -q
-  apt-get install -y -q opennebula-node-kvm
-  systemctl restart libvirtd 2>/dev/null || systemctl restart virtqemud 2>/dev/null || true
+  mapfile -t versions < <(apt-cache madison opennebula-node-kvm | awk -F '|' '
+    {gsub(/[[:space:]]/, "", $2)}
+    $2 ~ /^([0-9]+:)?7\.4\.1([+~-][A-Za-z0-9.+~:-]+)?$/ {print $2}
+  ' | sort -u)
+  if [[ ${#versions[@]} -ne 1 ]]; then
+    echo 'Expected exactly one OpenNebula 7.4.1 node version' >&2
+    exit 1
+  fi
+  apt-get install -y -q "opennebula-node-kvm=${versions[0]}" unattended-upgrades needrestart
+  systemctl restart libvirtd 2>/dev/null || systemctl restart virtqemud
   touch "$STATE/one-node-done"
 fi
 if [[ -s "$CONF/frontend-oneadmin.pub" ]]; then
@@ -77,14 +123,15 @@ if [[ -s "$CONF/frontend-oneadmin.pub" ]]; then
   chmod 0600 /var/lib/one/.ssh/authorized_keys
 fi
 
-# --- Scrub the Tailscale key from every install record -----------------------
-if [[ -e "$STATE/tailscale-done" ]]; then
-  shred -u "$CONF/tailscale-auth.key" 2>/dev/null || rm -f "$CONF/tailscale-auth.key"
-  grep -rlZ 'tskey-' /var/log/installer /var/lib/cloud /var/log/cloud-init*.log /etc/cloud 2>/dev/null \
-    | xargs -0r sed -i -E 's/tskey-[A-Za-z0-9_-]+/tskey-REDACTED/g'
+if "$private"; then
+  test -s "$CONF/frontend-oneadmin.pub"
+  /usr/local/sbin/mynebula-apply-host-policy.sh
+  /usr/local/sbin/mynebula-verify-node.sh --report "$STATE/verification.json"
+else
+  if [[ -e "$CONF/tailscale-auth.key" ]]; then
+    shred -u "$CONF/tailscale-auth.key"
+  fi
+  runuser -u oneadmin -- virsh -c qemu:///system list --all >/dev/null
 fi
-
-sudo -u oneadmin virsh -c qemu:///system list --all >/dev/null 2>&1 \
-  && echo 'oneadmin libvirt access OK' || echo 'WARNING: oneadmin cannot reach qemu:///system' >&2
 touch "$STATE/firstboot-complete"
 echo "MyNebula firstboot complete: $(date -u +%FT%TZ)"

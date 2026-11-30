@@ -44,6 +44,17 @@ class RenderTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.module.make_config("hypervisor-1", serial, self.key, self.password_hash)
 
+    def test_universal_seed_is_secret_free_and_has_no_initial_disk_target(self):
+        config = self.module.universal_config()["autoinstall"]
+        self.assertEqual(config["storage"]["layout"]["match"], {"path": "/dev/mynebula-invalid"})
+        self.assertEqual(config["early-commands"], [
+            ["python3", "/cdrom/mynebula/installer-media.py", "prepare"]
+        ])
+        self.assertNotIn("user-data", config)
+        self.assertNotIn("authorized-keys", config["ssh"])
+        self.assertFalse(config["ssh"]["allow-pw"])
+        self.assertIn("python3 /cdrom/mynebula/installer-media.py mark-installed", config["late-commands"])
+
     def test_one_use_key_is_root_only(self):
         obj = self.module.make_config(
             "hypervisor-2", "SERIAL_9876", self.key,
@@ -66,7 +77,7 @@ class RenderTests(unittest.TestCase):
                 "--ssh-public-key-file", str(folder / "key.pub"),
                 "--password-hash-file", str(folder / "password.hash"),
                 "--output", str(output),
-            ], capture_output=True, text=True)
+            ], check=False, capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr)
             data = yaml.safe_load(output.read_text())
             self.assertEqual(data["autoinstall"]["identity"]["hostname"], "hypervisor-1")
