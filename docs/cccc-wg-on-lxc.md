@@ -94,7 +94,7 @@ $X bash /root/wg-stage/wg-group-create.sh <name> <seat-id>
 ```
 
 **What `wg-install.sh` does:**
-1. Repairs image 4 (see §9).
+1. Runs the image-4 repair as a guard (§9). It does nothing on the fixed image.
 2. Checks the binary sha and installs it.
 3. Creates the `cccc` system user and the directories.
 4. Writes and enables three units:
@@ -169,12 +169,21 @@ Verified on wg-test-2 (VM 30).
 
 ## 9. Known issues
 
-- **Image 4 (`ubuntu-26.10-lxc`) is half-configured.**
-  - `dbus` and `one-context` are unpacked but not configured (`dpkg --audit`).
-  - `one-context-reconfigure-delayed.service` is enabled in `multi-user.target`.
-  - Together with `one-context.service` (`After=multi-user.target`) that forms an ordering cycle. Boot never finishes, the hostname stays `LXCNAME`, and any unit start fails with `Transaction order is cyclic`.
-  - `wg-install.sh` fixes this per container (`dpkg --configure -a`; disable the delayed unit, which its timer still runs).
-  - Fix the image itself before other templates use it.
+- **Image 4 (`ubuntu-26.10-lxc`, marketplace app 192) was half-configured. Fixed in the image on 2026-11-30.**
+  - **What was wrong:**
+    - `dbus` and `one-context` were unpacked but not configured.
+    - On first boot, systemd's `preset-all` enabled `one-context-reconfigure-delayed`, `-reconfigure` and `-force` in `multi-user.target`. All three are `After=one-context.service`, and one-context is itself `After=multi-user.target`, so that made ordering cycles.
+    - The delayed unit's cycle never resolved: boot never finished, the hostname stayed `LXCNAME`, and any unit start failed with `Transaction order is cyclic`.
+  - **The fix:** `scripts/lxc-image/fix-ubuntu-lxc-image.sh`, run on lxc-7550 against the image file.
+    - It configures the packages in a chroot, with `policy-rc.d` stopping any service start.
+    - It ships `/etc/systemd/system-preset/10-one-context-delayed.preset`, which keeps those three units out of multi-user.
+    - It keeps a sparse `.prev-<UTC>` copy of the original beside the image: `datastores/103/f102…e3d.prev-20261130T141151Z`.
+  - **Proof:** img-test-2 (VM 32) was built from the fixed image with no per-container steps.
+    - Boot finished with no jobs pending and zero `ordering cycle` lines in the journal.
+    - The hostname was set, `dpkg --audit` was empty, and one-context and dbus were active.
+    - The VM was then terminated.
+  - `wg-install.sh` still runs the same repair as a guard. It does nothing on the fixed image.
+  - **Re-run the fix script on any LXC marketplace image imported later.**
 - **`netplan-configure.service` fails inside containers.** It is cosmetic (lxc-host-vm.md §5), so `is-system-running` says `degraded`.
 - **`onevm reboot` does not regenerate the LXC config.** Use undeploy plus resume after a template change.
 - **The CCCC Web UI is not started.** `daemon run` serves the API only. Use the CLI over the access path.
@@ -193,4 +202,5 @@ Upgrade one group first, then the rest.
 | Date (UTC) | Container | Result |
 |---|---|---|
 | 2026-11-30 14:02 | wg-test-1, VM 29, g_b550aa6a0038 | Running. Survived a reboot. Backup timer next run 17:33Z. Isolation checks as §6. AUTOSTART=YES. Left running as the reference. |
+| 2026-11-30 14:15 | img-test-2, VM 32 | Fixed image 4, with no per-container fixes. Clean boot: no cycles, no pending jobs, hostname set. Terminated. |
 | 2026-11-30 14:07 | wg-test-2, VM 30, g_9efa55064008 | Built from zero with the final scripts. Reboot: hostname set, group running. Backup OK, restore OK. Terminated, and lxc-7550 is clean. |

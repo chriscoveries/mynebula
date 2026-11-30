@@ -7,7 +7,8 @@ set -Eeuo pipefail
 tarball=$1; want=$2
 [[ $EUID == 0 ]] || { echo 'run as root in the container' >&2; exit 1; }
 work=$(mktemp -d); trap 'rm -rf -- "$work"' EXIT
-# Image 4 (ubuntu-26.10-lxc) ships dbus and one-context unpacked but not
+# Guard, a no-op on images fixed by scripts/lxc-image/fix-ubuntu-lxc-image.sh.
+# Unfixed image 4 (ubuntu-26.10-lxc) ships dbus and one-context unpacked but not
 # configured, and one-context-reconfigure-delayed enabled in multi-user, which
 # makes a boot ordering cycle (boot never finishes, hostname stays LXCNAME).
 DEBIAN_FRONTEND=noninteractive dpkg --configure -a
