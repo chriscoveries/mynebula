@@ -197,6 +197,37 @@ Verified on wg-test-2 (VM 30).
 
 Upgrade one group first, then the rest.
 
+## 11. v2: own quota volume, no sudo (eagle #209 Fix 1)
+
+**Group volume disk.** `lxc-7550` has a dedicated 400 GB disk, `vdb`: a volatile disk on DS 102, hot-attached on 2026-11-30.
+- Formatted btrfs, labelled `wgvol`.
+- Mounted at `/srv/wgvol` with `compress=zstd:3,noatime,user_subvol_rm_allowed,nofail`, persistent through fstab.
+- Quotas (qgroups) are enabled.
+- No root on the 7550 host is involved.
+- It lives as long as the VM does. Group state is still backed up per §7.
+
+**Per group:** `scripts/cccc-wg/wg-volume.sh <vm-id> <name> <limit>`, run as root on webclip.
+- It creates `/srv/wgvol/<name>`, owned by the container's mapped root (host uid 600100001), with a qgroup limit.
+- It writes the LXC profile `wg_<name>`, which bind-mounts it at `/srv/wg`. The target is relative, `srv/wg`, because absolute targets are silently ignored.
+- It syncs the profile to the host, sets `LXC_PROFILES` and redeploys.
+- Two gotchas:
+  - A RAW `lxc.mount.entry` is dropped, because the driver's own `lxc.mount.entry` key wins the merge in `opennebula_vm.rb`.
+  - `onevm reboot` doesn't regenerate the config, so the script uses undeploy plus resume.
+- Move any existing `/srv/wg` content first: stop cccc, tar it out, and extract it again after the redeploy.
+
+**Proven on wg-test-1 (2026-11-30 21:46Z):**
+- `/srv/wg` is `/dev/vdb[/wg-test-1]` (btrfs).
+- The cccc user writing random data hit `Disk quota exceeded` at exactly 2 GiB. The limit is now 5 GiB.
+- `sudo -n` as cccc is refused.
+- The group was restored from its tarball and is `[running]`.
+
+**Still open for v2:**
+- The image's `ubuntu` user is in the `sudo` group. Remove or lock it in the template.
+- `lxc.apparmor.profile=unconfined` comes from the tenant-lxc template. Test the default confined profile.
+- Coordination path to firestar's cccc: one port-scoped allow rule in `lxc-7550`'s nft.
+- Resize `lxc-7550` (it's 16 GB / 4 vCPU today) before real groups arrive.
+- Harness sign-in: the owner's question A.
+
 ## Version record
 
 | Date (UTC) | Container | Change |
