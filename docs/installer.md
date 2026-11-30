@@ -4,14 +4,14 @@ The direct-write amd64 image starts Ubuntu autoinstall and provisions an OpenNeb
 
 ## Build the image
 
-Use an Ubuntu 26.04 amd64 build VM or the hosted installer workflow. Obtain the official Ubuntu Server 26.04 LTS ISO and verify the signed checksum. Install `xorriso`, `dosfstools` and `python3-yaml` in the build VM and refresh the signed Ubuntu apt lists. The build captures WPA supplicant with its dependencies for first boot on a Wi-Fi-only node. [Ubuntu ISO verification](https://ubuntu.com/tutorials/how-to-verify-ubuntu)
+Use an Ubuntu 26.04 amd64 build VM or the hosted installer workflow. Obtain the official Ubuntu Server 26.04 LTS ISO and verify the signed checksum. Install `xorriso`, `dosfstools`, `fdisk`, `jq` and `python3-yaml` in the build VM and refresh the signed Ubuntu apt lists. The build captures WPA supplicant with its dependencies for first boot on a Wi-Fi-only node. [Ubuntu ISO verification](https://ubuntu.com/tutorials/how-to-verify-ubuntu)
 
 ```sh
 bash scripts/build-iso.sh --universal ubuntu-26.04.1-live-server-amd64.iso \
   build/nebula-universal-AUTO-WIPES.iso --yes-i-understand-disks-will-be-erased
 ```
 
-Retain the printed SHA-256. The build remasters GRUB, replays Ubuntu's boot records and checks both El Torito platforms. An El Torito check verifies the entries. Use an actual boot to verify either firmware mode.
+Retain the printed SHA-256. The build remasters GRUB, replays Ubuntu's boot records and checks both El Torito platforms. It also reads back the FAT label and the GPT basic-data partition type. Use an actual boot to verify either firmware mode.
 
 ## Prepare a server
 

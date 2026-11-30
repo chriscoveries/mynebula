@@ -52,11 +52,20 @@ if [[ "$1" == --universal ]]; then
     -map "$TMP/grub.cfg" /boot/grub/grub.cfg \
     -map "$TMP/media/autoinstall.json" /autoinstall.yaml \
     -map "$TMP/media" /mynebula \
-    -boot_image any replay -boot_image any appended_part_as=gpt \
-    -append_partition 3 ebd0a0a2b9e5443387c068b6b72699c7 "$TMP/private.img"
+    -boot_image any replay -boot_image any appended_part_as=gpt -padding 0 \
+    -append_partition 3 EBD0A0A2-B9E5-4433-87C0-68B6B72699C7 "$TMP/private.img"
   boot="$(xorriso -indev "$TMP/node.iso" -report_el_torito plain 2>&1)"
   grep -Eq 'El Torito boot img.* BIOS ' <<<"$boot"
   grep -Eq 'El Torito boot img.* UEFI ' <<<"$boot"
+  private_start=$(sfdisk --json "$TMP/node.iso" | jq -er '
+    .partitiontable | select(.label == "gpt" and .sectorsize == 512) |
+    .partitions[] |
+    select(.type == "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7" and .size == 32768) |
+    .start
+  ')
+  [[ "$private_start" =~ ^[0-9]+$ ]]
+  label=$(blkid -p -O "$((private_start * 512))" -S 16777216 -s LABEL -o value "$TMP/node.iso")
+  [[ "$label" == MYNEBCFG ]]
   mv -n "$TMP/node.iso" "$OUT"
   [[ ! -e "$TMP/node.iso" ]]
   sha256sum "$OUT"
