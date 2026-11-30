@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# MyNebula first boot (run by mynebula-firstboot.service until it succeeds once).
+# MyNebula first boot (run by mynebula-firstboot.service).
 # Provision the node, verify enrollment and consume its private setup file.
 set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive
@@ -44,7 +44,7 @@ echo "MyNebula firstboot start: $(date -u +%FT%TZ)"
 
 network_ready=false
 for _ in $(seq 1 30); do
-  if timeout 5 getent ahosts pkgs.tailscale.com >/dev/null; then
+  if timeout 5 getent ahosts downloads.opennebula.io >/dev/null; then
     network_ready=true
     break
   fi
@@ -59,42 +59,6 @@ fi
 systemctl enable --now ssh
 printf 'vfio\nvfio-pci\n' > /etc/modules-load.d/mynebula-vfio.conf
 modprobe vfio || true; modprobe vfio-pci || true
-
-# --- Tailscale --------------------------------------------------------------
-if [[ ! -e "$STATE/tailscale-done" ]]; then
-  curl -fsSL "https://pkgs.tailscale.com/stable/ubuntu/${CODENAME}.noarmor.gpg" \
-    -o /usr/share/keyrings/tailscale-archive-keyring.gpg
-  curl -fsSL "https://pkgs.tailscale.com/stable/ubuntu/${CODENAME}.tailscale-keyring.list" \
-    -o /etc/apt/sources.list.d/tailscale.list
-  apt-get update -q
-  apt-get install -y -q tailscale
-  systemctl enable --now tailscaled
-  auth="$CONF/tailscale-auth.key"
-  if "$private"; then
-    auth=/run/mynebula/auth.key
-  fi
-  if tailscale status --json | jq -e --arg tag "$TAG" '
-      .BackendState == "Running" and ((.Self.Tags // []) | index($tag) != null)
-    ' >/dev/null; then
-    :
-  elif [[ -s "$auth" ]]; then
-    tailscale up --auth-key="file:$auth" --hostname="$(hostname)" \
-      --advertise-tags="$TAG" --accept-dns=false --ssh=false --timeout=60s
-    tailscale status --json | jq -e --arg tag "$TAG" '
-      .BackendState == "Running" and ((.Self.Tags // []) | index($tag) != null)
-    ' >/dev/null
-  elif "$private"; then
-    echo 'Tagged enrollment requires the private media key' >&2
-    exit 1
-  else
-    echo 'No Tailscale key on this node: run "tailscale up" by hand' >&2
-    exit 1
-  fi
-  touch "$STATE/tailscale-done"
-fi
-if "$private" && [[ ! -e "$STATE/private-media-consumed" ]]; then
-  python3 "$LIB/installer-media.py" consume
-fi
 
 # --- OpenNebula 7.4 KVM node -------------------------------------------------
 if [[ ! -e "$STATE/one-node-done" ]]; then
@@ -125,8 +89,52 @@ fi
 
 if "$private"; then
   test -s "$CONF/frontend-oneadmin.pub"
-  /usr/local/sbin/mynebula-apply-host-policy.sh
+  if [[ ! -e "$STATE/host-policy-done" ]]; then
+    /usr/local/sbin/mynebula-apply-host-policy.sh
+    touch "$STATE/host-policy-done"
+  fi
+fi
+
+# --- Tailscale --------------------------------------------------------------
+if [[ ! -e "$STATE/tailscale-done" ]]; then
+  curl -fsSL "https://pkgs.tailscale.com/stable/ubuntu/${CODENAME}.noarmor.gpg" \
+    -o /usr/share/keyrings/tailscale-archive-keyring.gpg
+  curl -fsSL "https://pkgs.tailscale.com/stable/ubuntu/${CODENAME}.tailscale-keyring.list" \
+    -o /etc/apt/sources.list.d/tailscale.list
+  apt-get update -q
+  apt-get install -y -q tailscale
+  systemctl enable --now tailscaled
+  auth="$CONF/tailscale-auth.key"
+  if "$private"; then
+    auth=/run/mynebula/auth.key
+  fi
+  if tailscale status --json | jq -e --arg tag "$TAG" '
+      .BackendState == "Running" and ((.Self.Tags // []) | index($tag) != null)
+    ' >/dev/null; then
+    :
+  elif [[ -s "$auth" ]]; then
+    tailscale up --auth-key="file:$auth" --hostname="$(hostname)" \
+      --advertise-tags="$TAG" --accept-dns=false --ssh=false --timeout=60s
+    tailscale status --json | jq -e --arg tag "$TAG" '
+      .BackendState == "Running" and ((.Self.Tags // []) | index($tag) != null)
+    ' >/dev/null
+  elif "$private"; then
+    /usr/local/sbin/mynebula-verify-node.sh --pending --report "$STATE/verification.json"
+    echo 'MyNebula local provisioning verified. Tagged enrollment is pending.'
+    exit 0
+  else
+    echo 'No Tailscale key on this node: run "tailscale up" by hand' >&2
+    exit 1
+  fi
+  touch "$STATE/tailscale-done"
+fi
+if "$private" && [[ ! -e "$STATE/private-media-consumed" ]]; then
+  python3 "$LIB/installer-media.py" consume
+fi
+
+if "$private"; then
   /usr/local/sbin/mynebula-verify-node.sh --report "$STATE/verification.json"
+  touch "$STATE/enrollment-verified"
 else
   if [[ -e "$CONF/tailscale-auth.key" ]]; then
     shred -u "$CONF/tailscale-auth.key"

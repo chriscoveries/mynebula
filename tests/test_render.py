@@ -92,6 +92,23 @@ class RenderTests(unittest.TestCase):
             serial.write_text("ABC-1234\n")
             self.assertEqual(media.hardware_hostname(["enp4s0"], [], root), media.hardware_hostname([], [], root))
 
+    def test_local_firstboot_precedes_enrollment_and_pending_does_not_gate_resume(self):
+        script = (ROOT / "scripts/firstboot-node.sh").read_text()
+        enrollment = script.index("if tailscale status --json")
+        for local in (
+            'apt-get install -y -q "opennebula-node-kvm=',
+            'chown oneadmin:oneadmin /var/lib/one/.ssh/authorized_keys',
+            '/usr/local/sbin/mynebula-apply-host-policy.sh',
+        ):
+            self.assertLess(script.index(local), enrollment)
+        pending = script.index("mynebula-verify-node.sh --pending --report")
+        self.assertLess(enrollment, pending)
+        self.assertLess(pending, script.index('exit 0', pending))
+        self.assertLess(script.index('installer-media.py" consume', pending), script.index('touch "$STATE/enrollment-verified"'))
+        service = (ROOT / "scripts/mynebula-firstboot.service").read_text()
+        self.assertIn("ConditionPathExists=!/var/lib/mynebula/enrollment-verified", service)
+        self.assertNotIn("Restart=", service)
+
     def test_one_use_key_is_root_only(self):
         obj = self.module.make_config(
             "hypervisor-2", "SERIAL_9876", self.key,

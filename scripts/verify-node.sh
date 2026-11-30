@@ -6,10 +6,15 @@ if [[ "$EUID" -ne 0 ]]; then
   exit 2
 fi
 report=
+pending=false
+if [[ ${1:-} == --pending ]]; then
+  pending=true
+  shift
+fi
 if [[ $# -eq 2 && "$1" == --report ]]; then
   report=$2
 elif [[ $# -ne 0 ]]; then
-  echo 'Usage: verify-node.sh [--report /var/lib/mynebula/verification.json]' >&2
+  echo 'Usage: verify-node.sh [--pending] [--report /var/lib/mynebula/verification.json]' >&2
   exit 2
 fi
 failed=0
@@ -41,12 +46,18 @@ check 'SSH active' systemctl is-active --quiet ssh
 check 'oneadmin QEMU libvirt connection' runuser -u oneadmin -- virsh -c qemu:///system list --all
 check 'Frontend oneadmin SSH key' grep -qxF -f /etc/mynebula/frontend-oneadmin.pub /var/lib/one/.ssh/authorized_keys
 check 'Tailscale daemon active' systemctl is-active --quiet tailscaled
-check 'Tagged Tailscale enrollment' bash -o pipefail -c '
-  tailscale status --json | jq -e '\''
-    .BackendState == "Running" and ((.Self.Tags // []) | index("tag:nebula-node") != null)
-  '\''
-'
-check 'Private file consumed' test -f /var/lib/mynebula/private-media-consumed
+tailscale_state=enrolled
+if "$pending"; then
+  tailscale_state=pending
+  check 'Private media staged for enrollment' test -f /var/lib/mynebula/private-media.json
+else
+  check 'Tagged Tailscale enrollment' bash -o pipefail -c '
+    tailscale status --json | jq -e '\''
+      .BackendState == "Running" and ((.Self.Tags // []) | index("tag:nebula-node") != null)
+    '\''
+  '
+  check 'Private file consumed' test -f /var/lib/mynebula/private-media-consumed
+fi
 update_policy() {
   local config origins package
   config=$(apt-config dump) || return 1
@@ -83,9 +94,12 @@ fi
 if [[ -n "$report" ]]; then
   temp=$(mktemp "$(dirname "$report")/.verification.XXXXXXXX")
   trap 'unlink "$temp" 2>/dev/null || true' EXIT
-  jq -n --arg os "$VERSION_ID" --arg pkg "$node_version" --argjson battery "$battery" '
-    {verified: true, ubuntu: $os, opennebula: $pkg, battery: $battery,
-     kvm: true, oneadmin: true, tagged_tailnet: true, private_media_consumed: true,
+  jq -n --arg os "$VERSION_ID" --arg pkg "$node_version" --argjson battery "$battery" \
+      --arg tailscale "$tailscale_state" '
+    ($tailscale == "enrolled") as $enrolled |
+    {verified: $enrolled, local_verified: true, tailscale: $tailscale,
+     ubuntu: $os, opennebula: $pkg, battery: $battery,
+     kvm: true, oneadmin: true, tagged_tailnet: $enrolled, private_media_consumed: $enrolled,
      update_policy: true}
   ' >"$temp"
   chmod 0644 "$temp"
