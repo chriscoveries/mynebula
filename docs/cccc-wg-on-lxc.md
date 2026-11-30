@@ -197,6 +197,14 @@ Verified on wg-test-2 (VM 30).
 
 Upgrade one group first, then the rest.
 
+## Version record
+
+| Date (UTC) | Container | Change |
+|---|---|---|
+| 2026-11-30 15:32 | wg-test-1 | v0.4.60 (`35203d86…`) to fork v0.4.62 `7a680d78` (`f9b2506a…`). The binary came from webclip's installed copy and was sha-checked at each hop. Rollback binary at `/usr/local/lib/cccc-rollback/`. Group resumed. |
+
+The fleet's current x86-64 pin is fork v0.4.62, binary sha256 `f9b2506aa3b1f0c7c0fbcf886a206f7b28d3066cdc2f6f574cc2ff59df9e4133`. Stage that binary with §4.1. It comes from the private candidate release or from webclip's installed copy, never through firestar. §4's v0.4.60 tarball is the original proof.
+
 ## Proof record
 
 | Date (UTC) | Container | Result |
