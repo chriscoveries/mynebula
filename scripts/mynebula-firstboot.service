@@ -1,7 +1,7 @@
 [Unit]
 Description=Provision and verify the MyNebula node
 Wants=network-online.target
-After=network-online.target cloud-final.service
+After=network-online.target
 ConditionPathExists=!/var/lib/mynebula/verification.json
 
 [Service]

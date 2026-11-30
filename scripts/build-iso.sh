@@ -36,8 +36,17 @@ if [[ "$1" == --universal ]]; then
   chmod u+w "$TMP/grub.cfg"
   python3 "$SCRIPT_DIR/patch-grub.py" "$TMP/grub.cfg"
   python3 "$SCRIPT_DIR/render-autoinstall.py" --universal --output "$TMP/media/autoinstall.json"
-  cp "$SCRIPT_DIR"/{installer-media.py,firstboot-node.sh,apply-host-policy.sh,verify-node.sh,mynebula-firstboot.service} "$TMP/media/"
-  cp "$SCRIPT_DIR"/../config/{52mynebula-unattended,99-mynebula.conf} "$TMP/media/"
+  cp "$SCRIPT_DIR"/{installer-media.py,firstboot-node.sh,apply-host-policy.sh,verify-node.sh,verify-installer-units.sh,mynebula-firstboot.service} "$TMP/media/"
+  cp "$SCRIPT_DIR"/../config/{52mynebula-unattended,99-mynebula.conf,90-mynebula-admin} "$TMP/media/"
+  unit_root=$TMP/unit-root
+  install -d "$unit_root"/{usr/lib/systemd,etc/systemd/system,usr/local/sbin}
+  cp -a /usr/lib/systemd/system "$unit_root/usr/lib/systemd/"
+  cp -a /etc/systemd/system/. "$unit_root/etc/systemd/system/"
+  install -m 0644 "$TMP/media/mynebula-firstboot.service" "$unit_root/etc/systemd/system/"
+  install -m 0755 "$TMP/media/firstboot-node.sh" "$unit_root/usr/local/sbin/mynebula-firstboot.sh"
+  systemctl --root="$unit_root" enable mynebula-firstboot.service
+  bash "$TMP/media/verify-installer-units.sh" "$unit_root"
+  visudo -cf "$TMP/media/90-mynebula-admin"
   # Capture resolvable Wi-Fi dependencies even when the build VM has them.
   apt-get -o Debug::NoLocking=true -o Dir::State::status=/dev/null \
     -o "Dir::Cache::archives=$TMP/media/wifi-offline" \

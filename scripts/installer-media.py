@@ -177,6 +177,42 @@ def network_devices():
     return wired, wireless
 
 
+def hardware_hostname(wired, wireless, sys_root=Path("/sys")):
+    # Prefer a permanent NIC address. Some boards and VMs ship a shared DMI placeholder.
+    for name in (*wired, *wireless):
+        interface = sys_root / "class/net" / name
+        try:
+            address = (interface / "address").read_text().strip().lower()
+            assignment = (interface / "addr_assign_type").read_text().strip()
+        except FileNotFoundError:
+            continue
+        if (
+            assignment == "0"
+            and re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", address)
+            and address != "00:00:00:00:00:00"
+            and not int(address[:2], 16) & 1
+        ):
+            return (
+                "nebula-" + hashlib.sha256(f"mac:{address}".encode()).hexdigest()[:12]
+            )
+    serial_file = sys_root / "class/dmi/id/product_serial"
+    serial = serial_file.read_text().strip().lower() if serial_file.exists() else ""
+    if serial in {
+        "",
+        "default string",
+        "none",
+        "not applicable",
+        "not specified",
+        "system serial number",
+        "to be filled by o.e.m.",
+        "unknown",
+    } or not re.search(r"[1-9a-z]", serial):
+        raise ValueError(
+            "no permanent network address or DMI serial for the node hostname"
+        )
+    return "nebula-" + hashlib.sha256(f"dmi:{serial}".encode()).hexdigest()[:12]
+
+
 def dhcp(metric):
     return {
         "dhcp4": True,
@@ -229,7 +265,8 @@ def prepare(path):
     auto = config["autoinstall"]
     auto["storage"]["layout"]["match"] = selected
     auto["ssh"]["authorized-keys"] = [seed["admin_public_key"]]
-    wired, _ = network_devices()
+    wired, wireless = network_devices()
+    auto["identity"]["hostname"] = hardware_hostname(wired, wireless)
     auto["network"] = {
         "version": 2,
         "ethernets": {name: dhcp(100 + offset) for offset, name in enumerate(wired)},

@@ -4,14 +4,14 @@ The direct-write amd64 image starts Ubuntu autoinstall and provisions an OpenNeb
 
 ## Build the image
 
-Use an Ubuntu 26.04 amd64 build VM or the hosted installer workflow. Obtain the official Ubuntu Server 26.04 LTS ISO and verify the signed checksum. Install `xorriso`, `dosfstools`, `fdisk`, `jq` and `python3-yaml` in the build VM and refresh the signed Ubuntu apt lists. The build captures WPA supplicant with its dependencies for first boot on a Wi-Fi-only node. [Ubuntu ISO verification](https://ubuntu.com/tutorials/how-to-verify-ubuntu)
+Use an Ubuntu 26.04 amd64 build VM or the hosted installer workflow. Obtain the official Ubuntu Server 26.04 LTS ISO and verify the signed checksum. Install `xorriso`, `dosfstools`, `fdisk`, `jq`, `python3-yaml`, `systemd`, `cloud-init` and `sudo` in the build VM and refresh the signed Ubuntu apt lists. The build captures WPA supplicant with its dependencies for first boot on a Wi-Fi-only node. [Ubuntu ISO verification](https://ubuntu.com/tutorials/how-to-verify-ubuntu)
 
 ```sh
 bash scripts/build-iso.sh --universal ubuntu-26.04.1-live-server-amd64.iso \
   build/nebula-universal-AUTO-WIPES.iso --yes-i-understand-disks-will-be-erased
 ```
 
-Retain the printed SHA-256. The build remasters GRUB, replays Ubuntu's boot records and checks both El Torito platforms. It also reads back the FAT label and the GPT basic-data partition type. Use an actual boot to verify either firmware mode.
+Retain the printed SHA-256. The build verifies the enabled shipped systemd units against the Ubuntu 26.04 unit graph, checks both El Torito platforms, and reads back the FAT label and GPT basic-data partition type. The installer verifies the enabled units again in the actual target root before reboot. Use an actual boot to verify either firmware mode.
 
 ## Prepare a server
 
@@ -29,11 +29,13 @@ Retain the printed SHA-256. The build remasters GRUB, replays Ubuntu's boot reco
 }
 ```
 
-Omit `wifi` on wired systems. The installer discovers Ethernet devices by type and configures optional DHCP, with wired paths preferred over Wi-Fi. The installed node reads optional Wi-Fi credentials from the FAT volume and stores its persistent Netplan configuration with mode 0600. The installer can finish before a tagged key is available. First boot retries enrollment when the authorized key is added.
+Omit `wifi` on wired systems. The installer discovers Ethernet devices by type and configures optional DHCP, with wired paths preferred over Wi-Fi. Before installation, it assigns a `nebula-` hostname derived from a permanent NIC MAC or the DMI serial. The installed node reads optional Wi-Fi credentials from the FAT volume and stores its persistent Netplan configuration with mode 0600. The installer can finish before a tagged key is available. First boot retries enrollment when the authorized key is added.
 
 4. Cleanly unmount the volume and select the USB for a one-time boot. At reboot the installed disk must take priority while the private partition stays attached. The installer marks the volume after staging the installed system. A second boot from the same armed USB then stops before any storage action.
 5. Check the firstboot verification report and frontend enrollment. The node verifies the tagged tailnet connection, OpenNebula 7.4.1, oneadmin SSH and libvirt, `/dev/kvm`, the battery-gated host policy and the update policy. The frontend reads the report over SSH and registers the node in its dedicated cluster. Remove the USB after the private file has been consumed.
 6. To prepare the same stick for a separately approved install, clear its `install-complete` marker and provide a fresh private file and one-use key.
+
+The supplied admin public key logs in as `hyper`. SSH password authentication stays disabled, and `hyper` can run `sudo -n` for recovery even if firstboot has not completed. Use a dedicated administrator key.
 
 ## Disposable proof
 

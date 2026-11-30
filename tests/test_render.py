@@ -19,6 +19,14 @@ def load_render():
     return module
 
 
+def load_media():
+    spec = importlib.util.spec_from_file_location("mynebula_media", ROOT / "scripts/installer-media.py")
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
 class RenderTests(unittest.TestCase):
     def setUp(self):
         self.module = load_render()
@@ -54,6 +62,35 @@ class RenderTests(unittest.TestCase):
         self.assertNotIn("authorized-keys", config["ssh"])
         self.assertFalse(config["ssh"]["allow-pw"])
         self.assertIn("python3 /cdrom/mynebula/installer-media.py mark-installed", config["late-commands"])
+        commands = config["late-commands"]
+        verify = commands.index("bash /cdrom/mynebula/verify-installer-units.sh /target")
+        self.assertLess(commands.index("systemctl --root=/target enable mynebula-firstboot.service"), verify)
+        self.assertLess(verify, commands.index("python3 /cdrom/mynebula/installer-media.py mark-installed"))
+        self.assertTrue(any("90-mynebula-admin" in command and "0440" in command for command in commands))
+
+    def test_hardware_hostname_uses_permanent_mac_then_dmi(self):
+        media = load_media()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            serial = root / "class/dmi/id/product_serial"
+            serial.parent.mkdir(parents=True)
+            serial.write_text("System Serial Number\n")
+            interface = root / "class/net/enp4s0"
+            interface.mkdir(parents=True)
+            assignment = interface / "addr_assign_type"
+            assignment.write_text("0\n")
+            address = interface / "address"
+            address.write_text("52:54:00:00:00:01\n")
+            hello = media.hardware_hostname(["enp4s0"], [], root)
+            self.assertRegex(hello, r"^nebula-[a-f0-9]{12}$")
+            self.assertEqual(media.hardware_hostname(["enp4s0"], [], root), hello)
+            address.write_text("52:54:00:00:00:02\n")
+            self.assertNotEqual(media.hardware_hostname(["enp4s0"], [], root), hello)
+            assignment.write_text("1\n")
+            with self.assertRaisesRegex(ValueError, "no permanent network address"):
+                media.hardware_hostname(["enp4s0"], [], root)
+            serial.write_text("ABC-1234\n")
+            self.assertEqual(media.hardware_hostname(["enp4s0"], [], root), media.hardware_hostname([], [], root))
 
     def test_one_use_key_is_root_only(self):
         obj = self.module.make_config(

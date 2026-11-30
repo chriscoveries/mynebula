@@ -170,7 +170,7 @@ while :; do
 done
 F
   chmod 0755 /usr/local/sbin/mynebula-fan-counter
-  printf '[Unit]\nDescription=MyNebula fan start/on-time counters for node_exporter\nAfter=multi-user.target\n[Service]\nType=simple\nExecStart=/usr/local/sbin/mynebula-fan-counter\nRestart=always\nRestartSec=5\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/mynebula-fan-counter.service
+  printf '[Unit]\nDescription=MyNebula fan start/on-time counters for node_exporter\n[Service]\nType=simple\nExecStart=/usr/local/sbin/mynebula-fan-counter\nRestart=always\nRestartSec=5\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/mynebula-fan-counter.service
   systemctl daemon-reload
   systemctl enable --now mynebula-fan-counter.service
   log "fan counters: mynebula_fan_starts_total mynebula_fan_on_seconds_total"

@@ -24,7 +24,7 @@ jobs:
             -e PYTHONDONTWRITEBYTECODE=1 ubuntu:26.04 bash -euo pipefail -c '
               apt-get update -q
               apt-get install -y -q --no-install-recommends ca-certificates curl \
-                dosfstools fdisk gpgv jq ubuntu-keyring xorriso python3-yaml
+                cloud-init dosfstools fdisk gpgv jq sudo systemd ubuntu-keyring xorriso python3-yaml
               cd /src
               python3 -m unittest discover -s tests -v
               cd /out

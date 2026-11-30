@@ -28,7 +28,7 @@ PACKAGES = [
 SERVICE = """[Unit]
 Description=MyNebula first boot (Tailscale + OpenNebula node)
 Wants=network-online.target
-After=network-online.target cloud-final.service
+After=network-online.target
 ConditionPathExists=!/var/lib/mynebula/firstboot-complete
 [Service]
 Type=oneshot
