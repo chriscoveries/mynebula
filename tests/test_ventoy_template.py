@@ -1,5 +1,6 @@
 import importlib.util
 import pathlib
+import tempfile
 import unittest
 import yaml
 
@@ -53,16 +54,45 @@ class TestWifi(unittest.TestCase):
     def test_wifi_and_wired_with_metrics(self):
         auto = rvt.make_config([KEY], HASH, wifi=("HomeNet", "correct horse"))["autoinstall"]
         net = auto["network"]
-        self.assertEqual(net["wifis"]["wlp0s20f3"]["access-points"]["HomeNet"]["password"], "correct horse")
+        wifi = net["wifis"]["__discover__"]
+        self.assertEqual(wifi["access-points"]["HomeNet"]["password"], "correct horse")
+        self.assertNotIn("match", wifi)
+        self.assertEqual(auto["early-commands"][1], rvt.WIFI_DISCOVERY_CMD)
         self.assertLess(net["ethernets"]["wired"]["dhcp4-overrides"]["route-metric"],
-                        net["wifis"]["wlp0s20f3"]["dhcp4-overrides"]["route-metric"])
-        # networkd rejects match: on wifis
-        self.assertTrue(all("match" not in w for w in net["wifis"].values()))
+                        wifi["dhcp4-overrides"]["route-metric"])
+        self.assertEqual(len(net["wifis"]), 1)
         self.assertIn("wpasupplicant", auto["packages"])
+
+    def test_installer_discovery_uses_sysfs_wireless_interfaces(self):
+        document = self._rewrite_wifi(["wlan7", "wlp9s0"])
+        wifis = document["autoinstall"]["network"]["wifis"]
+        self.assertEqual(set(wifis), {"wlan7", "wlp9s0"})
+        self.assertTrue(all("match" not in wifi for wifi in wifis.values()))
+        self.assertTrue(all("HomeNet" in wifi["access-points"] for wifi in wifis.values()))
+
+    def test_installer_discovery_omits_wifi_without_wireless_hardware(self):
+        document = self._rewrite_wifi([])
+        network = document["autoinstall"]["network"]
+        self.assertNotIn("wifis", network)
+        self.assertIn("ethernets", network)
+
+    def _rewrite_wifi(self, interfaces):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            config = root / "autoinstall.yaml"
+            auto = rvt.make_config([KEY], HASH, wifi=("HomeNet", "correct horse"))["autoinstall"]
+            config.write_text(yaml.safe_dump({"autoinstall": auto}), encoding="utf-8")
+            sys_class_net = root / "sys-class-net"
+            for name in interfaces:
+                (sys_class_net / name / "phy80211").mkdir(parents=True)
+            namespace = {}
+            exec(rvt.WIFI_DISCOVERY_SOURCE, namespace)
+            namespace["configure_wifi"](config, sys_class_net)
+            return yaml.safe_load(config.read_text(encoding="utf-8"))
 
     def test_two_networks(self):
         auto = rvt.make_config([KEY], HASH, wifi=[("exampleNet5g", "password1"), ("exampleNet", "password1")])["autoinstall"]
-        self.assertEqual(set(auto["network"]["wifis"]["wlp0s20f3"]["access-points"]), {"exampleNet5g", "exampleNet"})
+        self.assertEqual(set(auto["network"]["wifis"]["__discover__"]["access-points"]), {"exampleNet5g", "exampleNet"})
         self.assertTrue(any("ieee80211_regdom=AU" in c for c in auto["late-commands"]))
 
     def test_bad_passphrase_rejected(self):
@@ -94,7 +124,11 @@ class TestPowerTune(unittest.TestCase):
 class TestVentoyProbe(unittest.TestCase):
     def test_ventoypart_removed_before_probe(self):
         auto = rvt.make_config([KEY], HASH)["autoinstall"]
-        self.assertIn("dmsetup remove VentoyPart || true", auto["early-commands"])
+        command = auto["early-commands"][0]
+        self.assertIn("/dev/mapper/VentoyPart", command)
+        self.assertIn("command -v dmsetup", command)
+        self.assertIn("dmsetup remove --retry VentoyPart", command)
+        self.assertNotIn("|| true", command)
 
 
 class TestNoSleep(unittest.TestCase):
