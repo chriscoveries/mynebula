@@ -1,14 +1,23 @@
+import base64
 import importlib.util
+import json
+from contextlib import nullcontext
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "render-autoinstall.py"
+# RFC 8032 public test vector, in the SSH wire format; no private key.
+PUBLIC_KEY = "ssh-ed25519 " + base64.b64encode(
+    b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
+    + bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+).decode("ascii")
 
 
 def load_render():
@@ -67,6 +76,130 @@ class RenderTests(unittest.TestCase):
         self.assertLess(commands.index("systemctl --root=/target enable mynebula-firstboot.service"), verify)
         self.assertLess(verify, commands.index("python3 /cdrom/mynebula/installer-media.py mark-installed"))
         self.assertTrue(any("90-mynebula-admin" in command and "0440" in command for command in commands))
+
+    def test_install_target_requires_exact_serial_and_no_size_fallback(self):
+        media = load_media()
+        def disk(name, size, **overrides):
+            return dict(path="/dev/" + name, kname=name, type="disk",
+                        ro=False, rm=False, tran="sata", size=size,
+                        mountpoints=[None]) | overrides
+
+        small = disk("fixture_disk_a", 100)
+        large = disk("fixture_disk_b", 200)
+        private = "/dev/fixture_usb1"
+        live = "/dev/fixture_usb2"
+        identities = {
+            small["path"]: {"ID_SERIAL": "APPROVED_123"},
+            large["path"]: {"ID_SERIAL": "UNAPPROVED_456"},
+        }
+        with patch.object(media, "properties", side_effect=identities.__getitem__) as probe:
+            for serial in (None, "", "*", "APPROVED_*", 123):
+                with self.subTest(serial=serial), self.assertRaisesRegex(ValueError, "approved exact"):
+                    media.install_target([small, large], private, serial, live)
+            probe.assert_not_called()
+            self.assertEqual(
+                media.install_target([small, large], private, "APPROVED_123", live),
+                {"path": small["path"], "serial": "APPROVED_123"},
+            )
+            with self.assertRaisesRegex(ValueError, "no eligible disk"):
+                media.install_target([small, large], private, "MISSING_123", live)
+            identities[large["path"]]["ID_SERIAL"] = "APPROVED_123"
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                media.install_target([small, large], private, "APPROVED_123", live)
+
+    def test_install_target_excludes_protected_devices_even_with_approved_serial(self):
+        media = load_media()
+        row = dict(path="/dev/fixture_disk", kname="fixture_disk", type="disk",
+                   ro=False, rm=False, tran="sata", size=100, mountpoints=[None])
+        private = "/dev/fixture_usb1"
+        live = "/dev/fixture_usb2"
+        for override in (
+            {"ro": True}, {"rm": True}, {"tran": "usb"}, {"size": 0},
+            {"children": [{"path": private, "mountpoints": [None]}]},
+            {"children": [{"path": live, "mountpoints": [None]}]},
+            {"children": [{"path": "/dev/fixture_part", "mountpoints": ["/mnt/data"]}]},
+        ):
+            with self.subTest(override=override), patch.object(
+                media, "properties", return_value={"ID_SERIAL": "APPROVED_123"}
+            ), self.assertRaises(ValueError):
+                media.install_target([row | override], private, "APPROVED_123", live)
+
+    def test_private_seed_validation_is_shared_before_install_and_firstboot(self):
+        media = load_media()
+        seed = {
+            "admin_public_key": PUBLIC_KEY,
+            "frontend_oneadmin_public_key": PUBLIC_KEY,
+            "disk_serial": "APPROVED_123",
+        }
+        valid = seed | {
+            "tailscale_auth_key": "tskey-auth-fixture",
+            "wifi": {"ssid": "Fixture", "psk": "fixture-password"},
+        }
+        for value in (seed, valid):
+            with patch.object(media, "seed_file", return_value=json.dumps(value).encode()):
+                self.assertEqual(media.read_seed(Path("unused"))[0], value)
+        for update in (
+            {"tailscale_auth_key": 123},
+            {"tailscale_auth_key": "secret-invalid-fixture"},
+            {"wifi": {"ssid": "Fixture", "psk": "short"}},
+            {"wifi": {"ssid": "", "psk": "fixture-password"}},
+            {"wifi": {"ssid": "\ud800", "psk": "fixture-password"}},
+            {"wifi": {"ssid": "Fixture", "psk": "fixture-password", "extra": True}},
+        ):
+            with self.subTest(update=update), patch.object(
+                media, "seed_file", return_value=json.dumps(seed | update).encode()
+            ), self.assertRaises(ValueError) as error:
+                media.read_seed(Path("unused"))
+            self.assertNotIn("secret-invalid-fixture", str(error.exception))
+
+    def test_public_key_validation_uses_native_parser(self):
+        media = load_media()
+        self.assertEqual(media.public_key(PUBLIC_KEY), PUBLIC_KEY)
+        for malformed in (
+            "ssh-ed25519 AAAA",
+            "ssh-rsa " + PUBLIC_KEY.split()[1],
+            PUBLIC_KEY + " comment",
+        ):
+            with self.subTest(malformed=malformed), self.assertRaises(ValueError):
+                media.public_key(malformed)
+        with patch.object(media.subprocess, "run", side_effect=subprocess.TimeoutExpired("ssh-keygen", 5)):
+            with self.assertRaisesRegex(ValueError, "validation timed out"):
+                media.public_key(PUBLIC_KEY)
+
+    def test_duplicate_private_seed_fields_are_refused_at_any_depth(self):
+        media = load_media()
+        for raw in (
+            b'{"disk_serial":"APPROVED_123","disk_serial":"OTHER_456"}',
+            b'{"wifi":{"ssid":"one","ssid":"two"}}',
+        ):
+            with patch.object(media, "seed_file", return_value=raw):
+                with self.assertRaisesRegex(ValueError, "duplicate private.json field"):
+                    media.read_seed(Path("unused"))
+
+    def test_invalid_seed_or_missing_wifi_device_stops_before_disk_probe(self):
+        media = load_media()
+        seed = {
+            "admin_public_key": PUBLIC_KEY,
+            "frontend_oneadmin_public_key": PUBLIC_KEY,
+            "disk_serial": "APPROVED_123",
+            "wifi": {"ssid": "Fixture", "psk": "fixture-password"},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for value in (seed, seed | {"tailscale_auth_key": "invalid"},
+                          seed | {"admin_public_key": "ssh-ed25519 AAAA"},
+                          seed | {"frontend_oneadmin_public_key": "ssh-ed25519 AAAA"}):
+                with patch.object(media, "secret_device", return_value="/dev/fixture"), patch.object(
+                    media, "mounted", return_value=nullcontext(root)
+                ), patch.object(
+                    media, "seed_file", return_value=json.dumps(value).encode()
+                ), patch.object(
+                    media, "network_devices", return_value=(["eth0"], [])
+                ), patch.object(media, "run") as run, patch.object(media, "write") as write:
+                    with self.assertRaises(ValueError):
+                        media.prepare(root / "autoinstall.yaml")
+                    run.assert_not_called()
+                    write.assert_not_called()
 
     def test_hardware_hostname_uses_permanent_mac_then_dmi(self):
         media = load_media()

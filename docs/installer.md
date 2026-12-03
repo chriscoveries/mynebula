@@ -21,7 +21,7 @@ Retain the printed SHA-256. The build verifies the enabled shipped systemd units
 
 ## Prepare a server
 
-1. Obtain approval for the exact installation disk using its native udev `ID_SERIAL`. The installer selects the largest eligible writable non-USB disk when the seed omits the serial. Equal largest disks require a unique serial. Installer media and the private volume are excluded along with USB, removable and mounted disks. Supply the exact serial on a physical machine.
+1. Obtain approval for the exact installation disk using its native udev `ID_SERIAL`. The installer refuses a missing, malformed or ambiguous serial; it never falls back to disk size. Installer media and the private volume are excluded along with USB, removable and mounted disks. Supply the approved exact serial for every installation, including disposable proofs.
 2. Verify the artifact checksum and identify the intended USB stick by device serial. Write the image to that approved device with a raw image writer. This overwrites the entire USB. Reconnect it and mount its `MYNEBCFG` partition.
 3. Put `private.json` at the partition root. Obtain a short-lived, one-use tagged auth key and the two public keys. Strip public key comments. Enter values on the private volume.
 
@@ -34,6 +34,12 @@ Retain the printed SHA-256. The build verifies the enabled shipped systemd units
   "wifi": {"ssid": "OPTIONAL_NETWORK", "psk": "OPTIONAL_WPA_PASSPHRASE"}
 }
 ```
+
+The same private-seed validation runs before storage selection and at first boot. Duplicate JSON keys (including nested Wi-Fi fields), malformed optional credentials and configured Wi-Fi without detected hardware stop before selecting a disk. A missing Tailscale key is still supported for pending enrollment. The two public keys must also parse successfully with OpenSSH's native `ssh-keygen -l -f` before disk selection. A syntactically valid Tailscale token still needs server-side acceptance. Key parsing does not prove possession or live SSH reachability.
+
+For SSH key parsing, reuse the OpenSSH client already shipped with Ubuntu Server and required by openssh-server. Ubuntu 26.04's maintained OpenSSH package is 10.2p1 with distribution security updates; the signed image controls the live version. Its upstream licence is principally BSD. A Python cryptography parser would add a direct library and CFFI dependency on CPython; a handwritten SSH wire decoder would duplicate the server's parser. The native CLI is the smaller choice. The minimal CI build container explicitly installs openssh-client for the real-parser tests. [OpenSSH source and licence](https://github.com/openssh/openssh-portable) · [Ubuntu package](https://packages.ubuntu.com/resolute/openssh-client) · [ssh-keygen contract](https://man.openbsd.org/ssh-keygen) · [cryptography alternatives](https://github.com/pyca/cryptography/blob/main/pyproject.toml).
+
+Keep the existing Python standard-library decoder (`object_pairs_hook` detects duplicate keys) and shared field checks. Ubuntu 26.04 ships Python 3.14. The alternative MIT-licensed jsonschema 4.26.0 supports Python 3.10+ but adds attrs, referencing, jsonschema-specifications and rpds-py, and still needs a duplicate-aware decoder and hardware checks. For five seed fields that dependency tree provides no demonstrated deletion. [Python JSON API](https://docs.python.org/3.14/library/json.html) · [Ubuntu package](https://packages.ubuntu.com/resolute/python3) · [jsonschema release](https://pypi.org/project/jsonschema/4.26.0/) · [dependencies](https://github.com/python-jsonschema/jsonschema/blob/main/pyproject.toml).
 
 Omit `wifi` on wired systems. The installer discovers Ethernet devices by type and configures optional DHCP, with wired paths preferred over Wi-Fi. Before installation, it assigns a `nebula-` hostname derived from a permanent NIC MAC or the DMI serial. The installed node reads optional Wi-Fi credentials from the FAT volume and stores its persistent Netplan configuration with mode 0600. A tagged key can be supplied after local provisioning.
 
@@ -52,6 +58,10 @@ Omit `wifi` on wired systems. The installer discovers Ethernet devices by type a
 - If the install fails, stop and retain the report. The operator retains the previous registered image from source `a25f4db64d9324ee4e30b9f24f26c79de4a49db8`. Verify its ISO SHA-256 `bd8f450ebfb0e67d81b95aefe92e9569cc4e8fc25ede0366fbf2323f8a03093d` before using it. Re-arm only the approved target after the operator authorizes a fresh install.
 
 The supplied admin public key logs in as `hyper`. SSH password authentication stays disabled, and `hyper` can run `sudo -n` for recovery even if firstboot has not completed. Use a dedicated administrator key.
+
+## Disk selection decision
+
+Use the existing Subiquity early-command and native udev/lsblk checks. Subiquity supports a native largest-disk selector, but its size heuristic cannot establish operator approval; multiple native match candidates may be chosen arbitrarily. Retain the existing uniqueness check and render both the exact serial and device path. The Ubuntu 26.04 installer already ships these facilities; no new package or Python dependency. Canonical maintains Subiquity (GPL-3 license file; [release history](https://github.com/canonical/subiquity/releases), [source](https://github.com/canonical/subiquity), [storage and early-command contracts](https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html)). The image still needs an independent disposable boot proof before release; this check alone does not provide live SSH or Tailscale before installation.
 
 ## Enrollment pending
 
