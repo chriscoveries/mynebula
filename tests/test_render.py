@@ -1,3 +1,4 @@
+import base64
 import importlib.util
 import json
 from contextlib import nullcontext
@@ -12,6 +13,11 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "render-autoinstall.py"
+# RFC 8032 public test vector, in the SSH wire format; no private key.
+PUBLIC_KEY = "ssh-ed25519 " + base64.b64encode(
+    b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
+    + bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+).decode("ascii")
 
 
 def load_render():
@@ -121,8 +127,8 @@ class RenderTests(unittest.TestCase):
     def test_private_seed_validation_is_shared_before_install_and_firstboot(self):
         media = load_media()
         seed = {
-            "admin_public_key": "ssh-ed25519 AAAA",
-            "frontend_oneadmin_public_key": "ssh-ed25519 AAAA",
+            "admin_public_key": PUBLIC_KEY,
+            "frontend_oneadmin_public_key": PUBLIC_KEY,
             "disk_serial": "APPROVED_123",
         }
         valid = seed | {
@@ -146,6 +152,20 @@ class RenderTests(unittest.TestCase):
                 media.read_seed(Path("unused"))
             self.assertNotIn("secret-invalid-fixture", str(error.exception))
 
+    def test_public_key_validation_uses_native_parser(self):
+        media = load_media()
+        self.assertEqual(media.public_key(PUBLIC_KEY), PUBLIC_KEY)
+        for malformed in (
+            "ssh-ed25519 AAAA",
+            "ssh-rsa " + PUBLIC_KEY.split()[1],
+            PUBLIC_KEY + " comment",
+        ):
+            with self.subTest(malformed=malformed), self.assertRaises(ValueError):
+                media.public_key(malformed)
+        with patch.object(media.subprocess, "run", side_effect=subprocess.TimeoutExpired("ssh-keygen", 5)):
+            with self.assertRaisesRegex(ValueError, "validation timed out"):
+                media.public_key(PUBLIC_KEY)
+
     def test_duplicate_private_seed_fields_are_refused_at_any_depth(self):
         media = load_media()
         for raw in (
@@ -159,14 +179,16 @@ class RenderTests(unittest.TestCase):
     def test_invalid_seed_or_missing_wifi_device_stops_before_disk_probe(self):
         media = load_media()
         seed = {
-            "admin_public_key": "ssh-ed25519 AAAA",
-            "frontend_oneadmin_public_key": "ssh-ed25519 AAAA",
+            "admin_public_key": PUBLIC_KEY,
+            "frontend_oneadmin_public_key": PUBLIC_KEY,
             "disk_serial": "APPROVED_123",
             "wifi": {"ssid": "Fixture", "psk": "fixture-password"},
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for value in (seed, seed | {"tailscale_auth_key": "invalid"}):
+            for value in (seed, seed | {"tailscale_auth_key": "invalid"},
+                          seed | {"admin_public_key": "ssh-ed25519 AAAA"},
+                          seed | {"frontend_oneadmin_public_key": "ssh-ed25519 AAAA"}):
                 with patch.object(media, "secret_device", return_value="/dev/fixture"), patch.object(
                     media, "mounted", return_value=nullcontext(root)
                 ), patch.object(
