@@ -60,12 +60,12 @@ Keep the private volume attached while enrollment is pending. Add an authorized 
 
 1. Use the approved disposable template with UEFI, a wired NIC and nested KVM. Download the exact-head CI artifact directly to the operator's staging route. Verify the artifact archive SHA-256 and then verify `installer.sha256` against the extracted ISO. Keep the previous registered ISO available for rollback.
 2. Attach the ISO read-only, one empty disposable system disk, and a separate writable FAT volume labelled `MYNEBCFG`. Seed `private.json` with the disposable system disk's native serial and the two public keys. Leave enrollment open until the operator supplies an authorized key.
-3. Boot the ISO once, then boot the installed system disk with `MYNEBCFG` still attached. Capture the firstboot status and run the installed node verifier.
+3. Boot the ISO once, then boot the installed system disk with `MYNEBCFG` still attached. Wait for the firstboot oneshot to exit. Require `Result=success`, `ExecMainStatus=0` and an exit timestamp from this boot. The unit can become inactive after success. Run the node verifier in pending-enrollment mode.
 
    ```sh
-   sudo systemctl status mynebula-firstboot.service --no-pager --lines=0
+   sudo systemctl show mynebula-firstboot.service --property=Result,ExecMainStatus,ExecMainExitTimestamp
    dpkg-query -W opennebula-node-kvm opennebula-common opennebula-rubygems
-   sudo /usr/local/sbin/mynebula-verify-node.sh --report /var/lib/mynebula/verification.json
+   sudo /usr/local/sbin/mynebula-verify-node.sh --pending --report /var/lib/mynebula/verification.json
    ```
 
 4. Require the exact `7.4.1-1` package set, working `/dev/kvm` and oneadmin's system libvirt connection. With the public-keys-only seed, require `local_verified: true`, `tailscale: "pending"` and `verified: false`. Save the ISO digest, firstboot results and redacted verifier report. This completes the local guest proof.
