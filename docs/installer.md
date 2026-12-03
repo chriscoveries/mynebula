@@ -29,6 +29,10 @@ Retain the printed SHA-256. The build verifies the enabled shipped systemd units
 }
 ```
 
+The same private-seed validation runs before storage selection and at first boot. Duplicate JSON keys (including nested Wi-Fi fields), malformed optional credentials and configured Wi-Fi without detected hardware stop before selecting a disk. A missing Tailscale key is still supported for pending enrollment. This validates credential syntax, not whether the remote service will accept the credential.
+
+Keep the existing Python standard-library decoder (`object_pairs_hook` detects duplicate keys) and shared field checks. Ubuntu 26.04 ships Python 3.14. The alternative MIT-licensed jsonschema 4.26.0 supports Python 3.10+ but adds attrs, referencing, jsonschema-specifications and rpds-py, and still needs a duplicate-aware decoder and hardware checks. For five seed fields that dependency tree provides no demonstrated deletion. [Python JSON API](https://docs.python.org/3.14/library/json.html) · [Ubuntu package](https://packages.ubuntu.com/resolute/python3) · [jsonschema release](https://pypi.org/project/jsonschema/4.26.0/) · [dependencies](https://github.com/python-jsonschema/jsonschema/blob/main/pyproject.toml).
+
 Omit `wifi` on wired systems. The installer discovers Ethernet devices by type and configures optional DHCP, with wired paths preferred over Wi-Fi. Before installation, it assigns a `nebula-` hostname derived from a permanent NIC MAC or the DMI serial. The installed node reads optional Wi-Fi credentials from the FAT volume and stores its persistent Netplan configuration with mode 0600. A tagged key can be supplied after local provisioning.
 
 4. Cleanly unmount the volume and select the USB for a one-time boot. At reboot the installed disk must take priority while the private partition stays attached. The installer marks the volume after staging the installed system. A second boot from the same armed USB then stops before any storage action.
