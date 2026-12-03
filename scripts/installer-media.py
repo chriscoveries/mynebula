@@ -88,9 +88,21 @@ def seed_file(path):
     return data
 
 
+def unique_fields(pairs):
+    fields = {}
+    for name, value in pairs:
+        if name in fields:
+            raise ValueError("duplicate private.json field")
+        fields[name] = value
+    return fields
+
+
 def read_seed(path):
     raw = seed_file(path)
-    value = json.loads(raw)
+    try:
+        value = json.loads(raw, object_pairs_hook=unique_fields)
+    except (UnicodeError, json.JSONDecodeError, RecursionError):
+        raise ValueError("invalid private.json encoding or structure") from None
     if not isinstance(value, dict) or set(value) - {
         "admin_public_key",
         "frontend_oneadmin_public_key",
@@ -106,6 +118,26 @@ def read_seed(path):
         not isinstance(serial, str) or not SERIAL.fullmatch(serial)
     ):
         raise ValueError("disk_serial must be an exact udev ID_SERIAL")
+    auth = value.get("tailscale_auth_key")
+    if auth is not None and (
+        not isinstance(auth, str)
+        or not re.fullmatch(r"tskey-auth-[A-Za-z0-9_-]+", auth)
+    ):
+        raise ValueError("invalid one-use tagged Tailscale key")
+    wifi = value.get("wifi")
+    if wifi is not None:
+        if not isinstance(wifi, dict) or set(wifi) != {"ssid", "psk"}:
+            raise ValueError("wifi requires ssid and psk")
+        ssid, psk = wifi["ssid"], wifi["psk"]
+        if (
+            not isinstance(ssid, str)
+            or not isinstance(psk, str)
+            or not ssid.isprintable()
+            or not psk.isprintable()
+            or not 1 <= len(ssid.encode()) <= 32
+            or not 8 <= len(psk) <= 63
+        ):
+            raise ValueError("invalid Wi-Fi settings")
     return value, hashlib.sha256(raw).hexdigest()
 
 
@@ -244,6 +276,9 @@ def prepare(path):
         if (root / INSTALLED_MARK).exists():
             raise ValueError("this private volume has already armed an installation")
         seed, value_sha = read_seed(root / CONFIG)
+    wired, wireless = network_devices()
+    if seed.get("wifi") is not None and not wireless:
+        raise ValueError("Wi-Fi configured without a detected wireless device")
     rows = json.loads(
         run(
             "lsblk",
@@ -261,7 +296,6 @@ def prepare(path):
     auto = config["autoinstall"]
     auto["storage"]["layout"]["match"] = selected
     auto["ssh"]["authorized-keys"] = [seed["admin_public_key"]]
-    wired, wireless = network_devices()
     auto["identity"]["hostname"] = hardware_hostname(wired, wireless)
     auto["network"] = {
         "version": 2,
@@ -288,28 +322,9 @@ def stage():
     with mounted(device) as root:
         seed, value_sha = read_seed(root / CONFIG)
     auth = seed.get("tailscale_auth_key")
-    if auth is not None and (
-        not isinstance(auth, str)
-        or not re.fullmatch(r"tskey-auth-[A-Za-z0-9_-]+", auth)
-    ):
-        raise ValueError("invalid one-use tagged Tailscale key")
-    write(
-        INSTALLED / "frontend-oneadmin.pub", seed["frontend_oneadmin_public_key"] + "\n"
-    )
     wifi = seed.get("wifi")
     if wifi is not None:
-        if not isinstance(wifi, dict) or set(wifi) != {"ssid", "psk"}:
-            raise ValueError("wifi requires ssid and psk")
         ssid, psk = wifi["ssid"], wifi["psk"]
-        if (
-            not isinstance(ssid, str)
-            or not 1 <= len(ssid.encode()) <= 32
-            or not isinstance(psk, str)
-            or not 8 <= len(psk) <= 63
-            or not psk.isprintable()
-            or not ssid.isprintable()
-        ):
-            raise ValueError("invalid Wi-Fi settings")
         _, wireless = network_devices()
         if not wireless:
             raise ValueError("Wi-Fi configured without a detected wireless device")
@@ -325,6 +340,9 @@ def stage():
         }
         # JSON is valid YAML. Keep the durable Wi-Fi credential private.
         write(Path("/etc/netplan/70-mynebula-wifi.yaml"), json.dumps(settings) + "\n")
+    write(
+        INSTALLED / "frontend-oneadmin.pub", seed["frontend_oneadmin_public_key"] + "\n"
+    )
     RUNTIME.mkdir(mode=0o700, exist_ok=True)
     if auth is not None:
         write(RUNTIME / "auth.key", auth + "\n")
