@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -67,6 +68,53 @@ class RenderTests(unittest.TestCase):
         self.assertLess(commands.index("systemctl --root=/target enable mynebula-firstboot.service"), verify)
         self.assertLess(verify, commands.index("python3 /cdrom/mynebula/installer-media.py mark-installed"))
         self.assertTrue(any("90-mynebula-admin" in command and "0440" in command for command in commands))
+
+    def test_install_target_requires_exact_serial_and_no_size_fallback(self):
+        media = load_media()
+        def disk(name, size, **overrides):
+            return dict(path="/dev/" + name, kname=name, type="disk",
+                        ro=False, rm=False, tran="sata", size=size,
+                        mountpoints=[None]) | overrides
+
+        small = disk("fixture_disk_a", 100)
+        large = disk("fixture_disk_b", 200)
+        private = "/dev/fixture_usb1"
+        live = "/dev/fixture_usb2"
+        identities = {
+            small["path"]: {"ID_SERIAL": "APPROVED_123"},
+            large["path"]: {"ID_SERIAL": "UNAPPROVED_456"},
+        }
+        with patch.object(media, "properties", side_effect=identities.__getitem__) as probe:
+            for serial in (None, "", "*", "APPROVED_*", 123):
+                with self.subTest(serial=serial), self.assertRaisesRegex(ValueError, "approved exact"):
+                    media.install_target([small, large], private, serial, live)
+            probe.assert_not_called()
+            self.assertEqual(
+                media.install_target([small, large], private, "APPROVED_123", live),
+                {"path": small["path"], "serial": "APPROVED_123"},
+            )
+            with self.assertRaisesRegex(ValueError, "no eligible disk"):
+                media.install_target([small, large], private, "MISSING_123", live)
+            identities[large["path"]]["ID_SERIAL"] = "APPROVED_123"
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                media.install_target([small, large], private, "APPROVED_123", live)
+
+    def test_install_target_excludes_protected_devices_even_with_approved_serial(self):
+        media = load_media()
+        row = dict(path="/dev/fixture_disk", kname="fixture_disk", type="disk",
+                   ro=False, rm=False, tran="sata", size=100, mountpoints=[None])
+        private = "/dev/fixture_usb1"
+        live = "/dev/fixture_usb2"
+        for override in (
+            {"ro": True}, {"rm": True}, {"tran": "usb"}, {"size": 0},
+            {"children": [{"path": private, "mountpoints": [None]}]},
+            {"children": [{"path": live, "mountpoints": [None]}]},
+            {"children": [{"path": "/dev/fixture_part", "mountpoints": ["/mnt/data"]}]},
+        ):
+            with self.subTest(override=override), patch.object(
+                media, "properties", return_value={"ID_SERIAL": "APPROVED_123"}
+            ), self.assertRaises(ValueError):
+                media.install_target([row | override], private, "APPROVED_123", live)
 
     def test_hardware_hostname_uses_permanent_mac_then_dmi(self):
         media = load_media()
