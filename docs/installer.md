@@ -2,6 +2,12 @@
 
 The direct-write amd64 image starts Ubuntu autoinstall and provisions an OpenNebula 7.4.1 KVM node. It carries Ubuntu's BIOS and UEFI boot entries and an empty writable FAT partition named `MYNEBCFG`. A missing, ambiguous or already used private volume aborts installation before disk selection.
 
+## OpenNebula package pin
+
+The Ubuntu 26.04 Community repository ships `opennebula-node-kvm=7.4.1-1` with `opennebula-common=7.4.1-1` and `opennebula-rubygems=7.4.1-1`. Firstboot uses the versioned repository and selects its signing fingerprint `0B2D385C7C9304B11A0367B905A05927906DC27C`. [Ubuntu 26.04 package repository](https://downloads.opennebula.io/repo/7.4.1/Ubuntu/26.04/dists/stable/)
+
+OpenNebula 7.4.2 is an Enterprise maintenance release. It requires a coordinated front-end and node upgrade, including `onecfg upgrade` on the front end. OpenNebula's platform notes also require the same OS version within a zone. A disposable guest proving local installation and libvirt access does not qualify a mixed-OS cluster. [7.4.2 release notes](https://docs.opennebula.io/7.4/software/release_information/release_notes/resolved_issues_742/) · [Platform notes](https://docs.opennebula.io/7.4/software/release_information/release_notes/platform_notes/)
+
 ## Build the image
 
 Use an Ubuntu 26.04 amd64 build VM or the hosted installer workflow. Obtain the official Ubuntu Server 26.04 LTS ISO and verify the signed checksum. Install `xorriso`, `dosfstools`, `fdisk`, `jq`, `python3-yaml`, `systemd`, `cloud-init` and `sudo` in the build VM and refresh the signed Ubuntu apt lists. The build captures WPA supplicant with its dependencies for first boot on a Wi-Fi-only node. [Ubuntu ISO verification](https://ubuntu.com/tutorials/how-to-verify-ubuntu)
@@ -35,6 +41,16 @@ Omit `wifi` on wired systems. The installer discovers Ethernet devices by type a
 5. Check the firstboot verification report and frontend enrollment. The node verifies the tagged tailnet connection, OpenNebula 7.4.1, oneadmin SSH and libvirt, `/dev/kvm`, the battery-gated host policy and the update policy. The frontend reads the report over SSH and registers the node in its dedicated cluster. Remove the USB after the private file has been consumed.
 6. To prepare the same stick for a separately approved install, clear its `install-complete` marker and provide a fresh private file and one-use key.
 
+## New-host checklist
+
+- The qualified OpenNebula `7.4.1-1` ISO came from hosted run `47185070388` at source `b3e4fc186617a891e8145dae29edf95607af453e`. Its archive SHA-256 is `0cde73d91d3d25eacd723a991fdd389e15940936ac8e52d372233b7470e3186e`. Verify the extracted or operator-retained ISO has SHA-256 `8fece4ee7e9db8abc838d0bcefcbc3ff0c9a97e81a84e547f8ae4c5ea56a2d3e`. The disposable guest booted and passed local verification with tagged enrollment pending. [Hosted artifact](https://github.com/chriscoveries/mynebula/actions/runs/47185070388/artifacts/15764976957) · [Guest proof](https://github.com/chriscoveries/mynebula/issues/9#issuecomment-7391671119)
+- After the operator authorizes the write, identify the stick by serial, write the verified ISO, and seed `MYNEBCFG` with the approved install disk serial and public keys.
+- Boot the new host once from USB and then from the installed disk. Keep the private volume attached. Read the local verification report and run `sudo /usr/local/sbin/mynebula-verify-node.sh --report /var/lib/mynebula/verification.json` after supplying the authorized tagged key.
+- Use the node's DHCP lease by MAC to find its address before enrollment. Use its tailnet name after enrollment. In a proof VM, the guest DHCP lease can differ from the address recorded by OpenNebula.
+- Firstboot can report services deferred by `needrestart`. This is expected with the manual-restart policy. Check the firstboot exit status and the verifier result when assessing the install.
+- Wait for `verified: true`, confirm front-end SSH as `oneadmin`, and register the node in its dedicated cluster. Confirm host monitor state `on` and use distinct names for the host and its guests.
+- If the install fails, stop and retain the report. The operator retains the previous registered image from source `a25f4db64d9324ee4e30b9f24f26c79de4a49db8`. Verify its ISO SHA-256 `bd8f450ebfb0e67d81b95aefe92e9569cc4e8fc25ede0366fbf2323f8a03093d` before using it. Re-arm only the approved target after the operator authorizes a fresh install.
+
 The supplied admin public key logs in as `hyper`. SSH password authentication stays disabled, and `hyper` can run `sudo -n` for recovery even if firstboot has not completed. Use a dedicated administrator key.
 
 ## Enrollment pending
@@ -45,6 +61,17 @@ Keep the private volume attached while enrollment is pending. Add an authorized 
 
 ## Disposable proof
 
-Boot the ISO once as a UEFI VM's CD with an empty disposable system disk, a wired NIC and nested KVM. Attach a second writable FAT disk with label `MYNEBCFG` as the private partition equivalent. Boot the installed disk with the private volume still attached. Run `frontend-autoregister.py --only-node` with the exact generated proof hostname on the approved frontend. Confirm unattended installation, tagged enrollment, media consumption, verifier success, a dedicated frontend cluster and host monitor state `on`. Run the verifier again after reboot. Complete a legacy boot separately when legacy firmware coverage is required.
+1. Use the approved disposable template with UEFI, a wired NIC and nested KVM. Download the selected CI artifact directly to the operator's staging route and record its source commit. Verify the artifact archive SHA-256 and then verify `installer.sha256` against the extracted ISO. Keep the previous registered ISO available for rollback.
+2. Attach the ISO read-only, one empty disposable system disk, and a separate writable FAT volume labelled `MYNEBCFG`. Seed `private.json` with the disposable system disk's native serial and the two public keys. Leave enrollment open until the operator supplies an authorized key.
+3. Boot the ISO once, then boot the installed system disk with `MYNEBCFG` still attached. Wait for the firstboot oneshot to exit. Require `Result=success`, `ExecMainStatus=0` and an exit timestamp from this boot. The unit can become inactive after success. Run the node verifier in pending-enrollment mode.
 
-Retain the build digest and a redacted proof record. Delete only the disposable proof host and its empty dedicated cluster, terminate the proof VM, remove the private setup disk and remove the proof tailnet device through the approved operator route.
+   ```sh
+   sudo systemctl show mynebula-firstboot.service --property=Result,ExecMainStatus,ExecMainExitTimestamp
+   dpkg-query -W opennebula-node-kvm opennebula-common opennebula-rubygems
+   sudo /usr/local/sbin/mynebula-verify-node.sh --pending --report /var/lib/mynebula/verification.json
+   ```
+
+4. Require the exact `7.4.1-1` package set, working `/dev/kvm` and oneadmin's system libvirt connection. With the public-keys-only seed, require `local_verified: true`, `tailscale: "pending"` and `verified: false`. Save the ISO digest, firstboot results and redacted verifier report. This completes the local guest proof.
+5. In a separately authorized enrollment proof, supply the tagged key, run the verifier again after reboot, then run `frontend-autoregister.py --only-node` with the exact generated proof hostname on the approved front end. Check media consumption, `verified: true`, the dedicated test cluster and monitor state `on`. Complete a separate legacy boot when legacy firmware coverage is required.
+
+Retain the build digest and a redacted proof record. Terminate the proof VM and remove its private setup disk through the approved operator route. For an enrolled proof, also remove its registered proof host, empty dedicated cluster and proof tailnet device.
