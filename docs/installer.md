@@ -43,8 +43,11 @@ Omit `wifi` on wired systems. The installer discovers Ethernet devices by type a
 
 ## New-host checklist
 
-- After the operator's go, verify the CI artifact's SHA-256, identify the stick by serial, write it, and seed `MYNEBCFG` with the approved install disk serial and public keys.
+- The qualified OpenNebula `7.4.1-1` ISO came from hosted run `47185070388` at source `b3e4fc186617a891e8145dae29edf95607af453e`. Its archive SHA-256 is `0cde73d91d3d25eacd723a991fdd389e15940936ac8e52d372233b7470e3186e`. Verify the extracted or operator-retained ISO has SHA-256 `8fece4ee7e9db8abc838d0bcefcbc3ff0c9a97e81a84e547f8ae4c5ea56a2d3e`. The disposable guest booted and passed local verification with tagged enrollment pending. [Hosted artifact](https://github.com/chriscoveries/mynebula/actions/runs/47185070388/artifacts/15764976957) · [Guest proof](https://github.com/chriscoveries/mynebula/issues/9#issuecomment-7391671119)
+- After the operator authorizes the write, identify the stick by serial, write the verified ISO, and seed `MYNEBCFG` with the approved install disk serial and public keys.
 - Boot the new host once from USB and then from the installed disk. Keep the private volume attached. Read the local verification report and run `sudo /usr/local/sbin/mynebula-verify-node.sh --report /var/lib/mynebula/verification.json` after supplying the authorized tagged key.
+- Use the node's DHCP lease by MAC to find its address before enrollment. Use its tailnet name after enrollment. In a proof VM, the guest DHCP lease can differ from the address recorded by OpenNebula.
+- Firstboot can report services deferred by `needrestart`. This is expected with the manual-restart policy. Check the firstboot exit status and the verifier result when assessing the install.
 - Wait for `verified: true`, confirm front-end SSH as `oneadmin`, and register the node in its dedicated cluster. Confirm host monitor state `on` and use distinct names for the host and its guests.
 - If the install fails, stop and retain the report. The operator retains the previous registered image from source `a25f4db64d9324ee4e30b9f24f26c79de4a49db8`. Verify its ISO SHA-256 `bd8f450ebfb0e67d81b95aefe92e9569cc4e8fc25ede0366fbf2323f8a03093d` before using it. Re-arm only the approved target after the operator authorizes a fresh install.
 
@@ -58,7 +61,7 @@ Keep the private volume attached while enrollment is pending. Add an authorized 
 
 ## Disposable proof
 
-1. Use the approved disposable template with UEFI, a wired NIC and nested KVM. Download the exact-head CI artifact directly to the operator's staging route. Verify the artifact archive SHA-256 and then verify `installer.sha256` against the extracted ISO. Keep the previous registered ISO available for rollback.
+1. Use the approved disposable template with UEFI, a wired NIC and nested KVM. Download the selected CI artifact directly to the operator's staging route and record its source commit. Verify the artifact archive SHA-256 and then verify `installer.sha256` against the extracted ISO. Keep the previous registered ISO available for rollback.
 2. Attach the ISO read-only, one empty disposable system disk, and a separate writable FAT volume labelled `MYNEBCFG`. Seed `private.json` with the disposable system disk's native serial and the two public keys. Leave enrollment open until the operator supplies an authorized key.
 3. Boot the ISO once, then boot the installed system disk with `MYNEBCFG` still attached. Wait for the firstboot oneshot to exit. Require `Result=success`, `ExecMainStatus=0` and an exit timestamp from this boot. The unit can become inactive after success. Run the node verifier in pending-enrollment mode.
 
