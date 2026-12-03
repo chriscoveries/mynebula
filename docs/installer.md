@@ -15,7 +15,7 @@ Retain the printed SHA-256. The build verifies the enabled shipped systemd units
 
 ## Prepare a server
 
-1. Obtain approval for the exact installation disk using its native udev `ID_SERIAL`. The installer selects the largest eligible writable non-USB disk when the seed omits the serial. Equal largest disks require a unique serial. Installer media and the private volume are excluded along with USB, removable and mounted disks. Supply the exact serial on a physical machine.
+1. Obtain approval for the exact installation disk using its native udev `ID_SERIAL`. The installer refuses a missing, malformed or ambiguous serial; it never falls back to disk size. Installer media and the private volume are excluded along with USB, removable and mounted disks. Supply the approved exact serial for every installation, including disposable proofs.
 2. Verify the artifact checksum and identify the intended USB stick by device serial. Write the image to that approved device with a raw image writer. This overwrites the entire USB. Reconnect it and mount its `MYNEBCFG` partition.
 3. Put `private.json` at the partition root. Obtain a short-lived, one-use tagged auth key and the two public keys. Strip public key comments. Enter values on the private volume.
 
@@ -36,6 +36,10 @@ Omit `wifi` on wired systems. The installer discovers Ethernet devices by type a
 6. To prepare the same stick for a separately approved install, clear its `install-complete` marker and provide a fresh private file and one-use key.
 
 The supplied admin public key logs in as `hyper`. SSH password authentication stays disabled, and `hyper` can run `sudo -n` for recovery even if firstboot has not completed. Use a dedicated administrator key.
+
+## Disk selection decision
+
+Use the existing Subiquity early-command and native udev/lsblk checks. Subiquity supports a native largest-disk selector, but its size heuristic cannot establish operator approval; multiple native match candidates may be chosen arbitrarily. Retain the existing uniqueness check and render both the exact serial and device path. The Ubuntu 26.04 installer already ships these facilities; no new package or Python dependency. Canonical maintains Subiquity (GPL-3 license file; [release history](https://github.com/canonical/subiquity/releases), [source](https://github.com/canonical/subiquity), [storage and early-command contracts](https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html)). The image still needs an independent disposable boot proof before release; this check alone does not provide live SSH or Tailscale before installation.
 
 ## Enrollment pending
 
