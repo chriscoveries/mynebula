@@ -46,7 +46,7 @@ Omit `wifi` on wired systems. The installer discovers Ethernet devices by type a
 - After the operator's go, verify the CI artifact's SHA-256, identify the stick by serial, write it, and seed `MYNEBCFG` with the approved install disk serial and public keys.
 - Boot the new host once from USB and then from the installed disk. Keep the private volume attached. Read the local verification report and run `sudo /usr/local/sbin/mynebula-verify-node.sh --report /var/lib/mynebula/verification.json` after supplying the authorized tagged key.
 - Wait for `verified: true`, confirm front-end SSH as `oneadmin`, and register the node in its dedicated cluster. Confirm host monitor state `on` and use distinct names for the host and its guests.
-- If the install fails, stop and retain the report. To retry with the previous image, verify source `a25f4db64d9324ee4e30b9f24f26c79de4a49db8` and ISO SHA-256 `bd8f450ebfb0e67d81b95aefe92e9569cc4e8fc25ede0366fbf2323f8a03093d`. Re-arm only the approved target after the operator authorizes a fresh install. [Previous CI artifact](https://github.com/chriscoveries/mynebula/actions/runs/46461491097/artifacts/15398971589)
+- If the install fails, stop and retain the report. The operator retains the previous registered image from source `a25f4db64d9324ee4e30b9f24f26c79de4a49db8`. Verify its ISO SHA-256 `bd8f450ebfb0e67d81b95aefe92e9569cc4e8fc25ede0366fbf2323f8a03093d` before using it. Re-arm only the approved target after the operator authorizes a fresh install.
 
 The supplied admin public key logs in as `hyper`. SSH password authentication stays disabled, and `hyper` can run `sudo -n` for recovery even if firstboot has not completed. Use a dedicated administrator key.
 
@@ -58,6 +58,17 @@ Keep the private volume attached while enrollment is pending. Add an authorized 
 
 ## Disposable proof
 
-Boot the ISO once as a UEFI VM's CD with an empty disposable system disk, a wired NIC and nested KVM. Attach a second writable FAT disk with label `MYNEBCFG` as the private partition equivalent. Boot the installed disk with the private volume still attached. Run `frontend-autoregister.py --only-node` with the exact generated proof hostname on the approved frontend. Confirm unattended installation, tagged enrollment, media consumption, verifier success, a dedicated frontend cluster and host monitor state `on`. Run the verifier again after reboot. Complete a legacy boot separately when legacy firmware coverage is required.
+1. Use the approved disposable template with UEFI, a wired NIC and nested KVM. Download the exact-head CI artifact directly to the operator's staging route. Verify the artifact archive SHA-256 and then verify `installer.sha256` against the extracted ISO. Keep the previous registered ISO available for rollback.
+2. Attach the ISO read-only, one empty disposable system disk, and a separate writable FAT volume labelled `MYNEBCFG`. Seed `private.json` with the disposable system disk's native serial and the two public keys. Leave enrollment open until the operator supplies an authorized key.
+3. Boot the ISO once, then boot the installed system disk with `MYNEBCFG` still attached. Capture the firstboot status and run the installed node verifier.
 
-Retain the build digest and a redacted proof record. Delete only the disposable proof host and its empty dedicated cluster, terminate the proof VM, remove the private setup disk and remove the proof tailnet device through the approved operator route.
+   ```sh
+   sudo systemctl status mynebula-firstboot.service --no-pager --lines=0
+   dpkg-query -W opennebula-node-kvm opennebula-common opennebula-rubygems
+   sudo /usr/local/sbin/mynebula-verify-node.sh --report /var/lib/mynebula/verification.json
+   ```
+
+4. Require the exact `7.4.1-1` package set, working `/dev/kvm` and oneadmin's system libvirt connection. With the public-keys-only seed, require `local_verified: true`, `tailscale: "pending"` and `verified: false`. Save the ISO digest, firstboot results and redacted verifier report. This completes the local guest proof.
+5. In a separately authorized enrollment proof, supply the tagged key, run the verifier again after reboot, then run `frontend-autoregister.py --only-node` with the exact generated proof hostname on the approved front end. Check media consumption, `verified: true`, the dedicated test cluster and monitor state `on`. Complete a separate legacy boot when legacy firmware coverage is required.
+
+Retain the build digest and a redacted proof record. Terminate the proof VM and remove its private setup disk through the approved operator route. For an enrolled proof, also remove its registered proof host, empty dedicated cluster and proof tailnet device.

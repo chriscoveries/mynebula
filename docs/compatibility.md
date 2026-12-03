@@ -2,6 +2,15 @@
 
 Reviewed 2026-11-23. This is an **experimental** OpenNebula target until validated.
 
+## Current Ubuntu 26.04 installer
+
+The approved installer uses the signed OpenNebula Community `7.4.1-1` Ubuntu
+26.04 node packages. The existing site runs the same OpenNebula release on an
+Ubuntu 24.04 front end with Ubuntu 26.04 nodes. The operator accepts this
+existing OS difference for the site. OpenNebula's platform notes call for the
+same OS version within a zone. An Enterprise release or a front-end change
+requires separate approval. [Installer decision](https://github.com/chriscoveries/mynebula/issues/9#issuecomment-7390075227) · [Platform notes](https://docs.opennebula.io/7.4/software/release_information/release_notes/platform_notes/)
+
 ## Version boundary
 
 - Ubuntu Server 26.10 (Stonking Stingray) ships Linux 7.3, QEMU 11.0, libvirt 12.6, systemd 261, and support only until July 2027.
