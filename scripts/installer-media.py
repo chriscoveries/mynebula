@@ -10,7 +10,7 @@ import re
 import stat
 import subprocess
 import sys
-from tempfile import mkdtemp
+from tempfile import NamedTemporaryFile, mkdtemp
 
 
 LABEL = "MYNEBCFG"
@@ -69,6 +69,23 @@ def mounted(device, *, writable=False):
 def public_key(value):
     if not isinstance(value, str) or not KEY.fullmatch(value):
         raise ValueError("expected an OpenSSH public key without a comment")
+    # The regex checks the authorized_keys envelope; OpenSSH parses
+    # the actual key blob before an approved disk may be touched.
+    with NamedTemporaryFile(mode="w", encoding="ascii", suffix=".pub") as key:
+        key.write(value + "\n")
+        key.flush()
+        try:
+            parsed = subprocess.run(
+                ["ssh-keygen", "-l", "-f", key.name],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            raise ValueError("OpenSSH public key validation timed out") from None
+        if parsed.returncode != 0:
+            raise ValueError("invalid OpenSSH public key blob")
     return value
 
 
