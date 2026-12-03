@@ -1,0 +1,3 @@
+# Controller-only qualification dependency. Do not include in the boot ISO.
+# Direct pin for trial; resolve and hash-lock all transitive deps before production.
+pyinfra==3.11.2
