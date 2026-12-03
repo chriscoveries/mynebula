@@ -126,6 +126,9 @@ def descendants(row):
 
 
 def install_target(rows, private, serial, live_media):
+    # The operator's exact disk approval must exist before any storage action.
+    if not isinstance(serial, str) or not SERIAL.fullmatch(serial):
+        raise ValueError("installation requires an approved exact disk_serial")
     candidates = []
     for row in rows:
         if row["type"] != "disk" or row["ro"] or row["rm"] or row["tran"] == "usb":
@@ -143,27 +146,20 @@ def install_target(rows, private, serial, live_media):
             re.fullmatch(r"usb\d+", part) for part in sysfs.parts
         ):
             continue
-        if serial is None or info.get("ID_SERIAL") == serial:
-            candidates.append((row["size"], disk, info))
+        if info.get("ID_SERIAL") == serial:
+            candidates.append((row["size"], disk))
     if not candidates:
-        raise ValueError("no eligible non-USB installation disk")
-    maximum = max(size for size, _, _ in candidates)
-    matching = [row for row in candidates if serial is not None or row[0] == maximum]
-    if len(matching) != 1:
+        raise ValueError("no eligible disk matches the approved ID_SERIAL")
+    if len(candidates) != 1:
         raise ValueError("installation disk is ambiguous; supply a unique ID_SERIAL")
-    size, disk, info = matching[0]
+    size, disk = candidates[0]
     if (
         type(size) is not int
         or size <= 0
         or not re.fullmatch(r"/dev/[a-zA-Z0-9_.-]+", disk)
     ):
         raise ValueError("installation disk identity differs")
-    match = {"path": disk}
-    stable = info.get("ID_SERIAL")
-    if stable and SERIAL.fullmatch(stable):
-        match["serial"] = stable
-    return match
-
+    return {"path": disk, "serial": serial}
 
 def network_devices():
     wired, wireless = [], []
