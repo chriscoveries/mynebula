@@ -12,6 +12,9 @@
 
 The base packages include `driverctl`, `pciutils`, `numactl`, `rdma-core`, `ibverbs-utils` and `infiniband-diags`. Actual VFIO binding, GPU mapping, SR-IOV VFs, NIC firmware changes and memory reservations are separate approved changes.
 
+The [7550 GPU LXC runbook](gpu-lxc.md) covers whole-card passthrough to the
+LXC host VM and the Inkling inference trial inside it.
+
 References:
 - https://docs.opennebula.io/7.4/product/cluster_configuration/pci_passthrough_sriov/host_configuration/
 - https://docs.opennebula.io/7.4/product/cluster_configuration/pci_passthrough_sriov/nvidia_gpu_passthrough/
