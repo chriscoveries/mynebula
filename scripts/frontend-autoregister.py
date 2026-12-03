@@ -107,7 +107,7 @@ def main() -> int:
         if host is not None:
             if cluster is None or str(host["CLUSTER_ID"]) != str(cluster["ID"]):
                 raise ValueError("existing host is outside its dedicated cluster")
-            ready = selected is not None and verified(peer, name)
+            ready = selected is not None and str(host.get("STATE")) == "2" and verified(peer, name)
             continue
         if not verified(peer, name):
             continue
@@ -138,7 +138,9 @@ def main() -> int:
         host = named(pool("onehost", "HOST"), name)
         if host is None or str(host["CLUSTER_ID"]) != cluster_id:
             raise ValueError("new host was not assigned to its dedicated cluster")
-        ready = True
+        # Registration precedes asynchronous OpenNebula monitoring. A proof
+        # invocation must be repeated until the host is MONITORED (STATE=2).
+        ready = str(host.get("STATE")) == "2"
         print("verified node registered in its dedicated cluster")
     return 0 if selected is None or ready else 1
 
