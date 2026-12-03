@@ -60,21 +60,14 @@ systemctl enable --now ssh
 printf 'vfio\nvfio-pci\n' > /etc/modules-load.d/mynebula-vfio.conf
 modprobe vfio || true; modprobe vfio-pci || true
 
-# --- OpenNebula 7.4 KVM node -------------------------------------------------
+# --- OpenNebula KVM node -----------------------------------------------------
 if [[ ! -e "$STATE/one-node-done" ]]; then
   curl -fsSL https://downloads.opennebula.io/repo/repo2.key | gpg --dearmor --yes -o /etc/apt/keyrings/opennebula.gpg
-  echo "deb [signed-by=/etc/apt/keyrings/opennebula.gpg] https://downloads.opennebula.io/repo/7.4/Ubuntu/${ONE_UBUNTU} stable opennebula" \
+  chmod 0644 /etc/apt/keyrings/opennebula.gpg
+  echo "deb [signed-by=/etc/apt/keyrings/opennebula.gpg,0B2D385C7C9304B11A0367B905A05927906DC27C] https://downloads.opennebula.io/repo/7.4.1/Ubuntu/${ONE_UBUNTU} stable opennebula" \
     > /etc/apt/sources.list.d/opennebula.list
   apt-get update -q
-  mapfile -t versions < <(apt-cache madison opennebula-node-kvm | awk -F '|' '
-    {gsub(/[[:space:]]/, "", $2)}
-    $2 ~ /^([0-9]+:)?7\.4\.1([+~-][A-Za-z0-9.+~:-]+)?$/ {print $2}
-  ' | sort -u)
-  if [[ ${#versions[@]} -ne 1 ]]; then
-    echo 'Expected exactly one OpenNebula 7.4.1 node version' >&2
-    exit 1
-  fi
-  apt-get install -y -q "opennebula-node-kvm=${versions[0]}" unattended-upgrades needrestart
+  apt-get install -y -q "opennebula-node-kvm=7.4.1-1" unattended-upgrades needrestart
   systemctl restart libvirtd 2>/dev/null || systemctl restart virtqemud
   touch "$STATE/one-node-done"
 fi

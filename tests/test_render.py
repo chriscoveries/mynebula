@@ -96,7 +96,7 @@ class RenderTests(unittest.TestCase):
         script = (ROOT / "scripts/firstboot-node.sh").read_text()
         enrollment = script.index("if tailscale status --json")
         for local in (
-            'apt-get install -y -q "opennebula-node-kvm=',
+            'apt-get install -y -q "opennebula-node-kvm=7.4.1-1"',
             'chown oneadmin:oneadmin /var/lib/one/.ssh/authorized_keys',
             '/usr/local/sbin/mynebula-apply-host-policy.sh',
         ):
@@ -108,6 +108,19 @@ class RenderTests(unittest.TestCase):
         service = (ROOT / "scripts/mynebula-firstboot.service").read_text()
         self.assertIn("ConditionPathExists=!/var/lib/mynebula/enrollment-verified", service)
         self.assertNotIn("Restart=", service)
+
+    def test_node_repository_and_verifier_use_the_reviewed_package(self):
+        firstboot = (ROOT / "scripts/firstboot-node.sh").read_text()
+        verifier = (ROOT / "scripts/verify-node.sh").read_text()
+        self.assertIn(
+            "downloads.opennebula.io/repo/7.4.1/Ubuntu/${ONE_UBUNTU}", firstboot
+        )
+        self.assertIn(
+            "signed-by=/etc/apt/keyrings/opennebula.gpg,"
+            "0B2D385C7C9304B11A0367B905A05927906DC27C",
+            firstboot,
+        )
+        self.assertIn('[[ "$node_version" == 7.4.1-1 ]]', verifier)
 
     def test_one_use_key_is_root_only(self):
         obj = self.module.make_config(

@@ -3,6 +3,8 @@ name: Universal 26.04 installer
 on:
   push:
     branches: [sol/universal-26.04-node]
+  pull_request:
+    branches: [feat/ventoy-26.04-node]
   workflow_dispatch:
 
 permissions:
@@ -16,6 +18,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Test, verify the Ubuntu source and build
         shell: bash
         run: |

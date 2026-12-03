@@ -35,10 +35,10 @@ else
   failed=$((failed + 1))
 fi
 node_version=$(dpkg-query -W -f='${Version}' opennebula-node-kvm 2>/dev/null || true)
-if [[ "$node_version" =~ ^([0-9]+:)?7\.4\.1([+~-][A-Za-z0-9.+~:-]+)?$ ]]; then
-  echo 'PASS OpenNebula KVM node 7.4.1'
+if [[ "$node_version" == 7.4.1-1 ]]; then
+  echo 'PASS OpenNebula KVM node 7.4.1-1'
 else
-  echo 'FAIL OpenNebula KVM node 7.4.1'
+  echo 'FAIL OpenNebula KVM node package differs from 7.4.1-1'
   failed=$((failed + 1))
 fi
 check 'KVM character device exists' test -c /dev/kvm
