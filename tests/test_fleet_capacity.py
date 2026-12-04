@@ -14,7 +14,7 @@ SPEC.loader.exec_module(fleet)
 def host(**overrides):
     row = {
         "ID": "7", "NAME": "fixture-host", "STATE": "2",
-        "LAST_MON_TIME": "990",
+        "LAST_MON_TIME": "990", "VM_MAD": "kvm", "CLUSTER_ID": "100",
         "HOST_SHARE": {
             "MAX_CPU": "800", "CPU_USAGE": "300",
             "MAX_MEM": "8388608", "MEM_USAGE": "2097152",
@@ -36,6 +36,30 @@ class TestCapacity(unittest.TestCase):
         self.assertEqual(row["cpu_unallocated_percent"], 500)
         self.assertEqual(row["memory_unallocated_kib"], 6291456)
         self.assertTrue(row["fresh"])
+        self.assertEqual(row["vm_driver"], "kvm")
+        self.assertEqual(row["cluster_id"], 100)
+
+    def test_nested_lxc_and_other_drivers_cannot_offer_runner_vm_capacity(self):
+        rows = [host(), host(ID=8, NAME="nested-lxc", VM_MAD="lxc"),
+                host(ID=9, NAME="other-driver", VM_MAD="nico")]
+        result = fleet.snapshot(pool(rows), 1000, 60)["hosts"]
+        self.assertEqual(result[0]["cpu_unallocated_percent"], 500)
+        for row in result[1:]:
+            self.assertTrue(row["fresh"])
+            self.assertIsNone(row["cpu_unallocated_percent"])
+            self.assertIsNone(row["memory_unallocated_kib"])
+            self.assertEqual(row["cpu_allocated_percent"], 300)
+
+    def test_missing_or_malformed_driver_and_cluster_refused(self):
+        for key in ("VM_MAD", "CLUSTER_ID"):
+            row = host()
+            del row[key]
+            with self.assertRaises(KeyError):
+                fleet.snapshot(pool(row), 1000, 60)
+        for row in (host(VM_MAD=None), host(VM_MAD=" kvm"),
+                    host(VM_MAD=""), host(CLUSTER_ID=True)):
+            with self.assertRaises(ValueError):
+                fleet.snapshot(pool(row), 1000, 60)
 
     def test_stale_future_disabled_and_initialising(self):
         for row in (host(STATE="4"), host(STATE="0"),

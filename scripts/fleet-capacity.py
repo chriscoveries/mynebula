@@ -3,6 +3,8 @@
 
 OpenNebula owns placement and allocation. This is an advisory projection for
 operators and CIFast, never an admission or reservation mechanism.
+Only KVM hosts advertise headroom for runner VM planning. Nested LXC hosts
+remain visible but cannot contribute a second copy of the same resources.
 """
 import argparse
 import json
@@ -50,6 +52,10 @@ def snapshot(data, now, max_age):
             raise ValueError("invalid or duplicate host identity")
         ids.add(host_id)
         names.add(name)
+        driver = host["VM_MAD"]
+        if not isinstance(driver, str) or not driver or driver != driver.strip():
+            raise ValueError("invalid VM driver")
+        cluster_id = number(host["CLUSTER_ID"])
         state = number(host["STATE"])
         monitored = number(host["LAST_MON_TIME"])
         share = host["HOST_SHARE"]
@@ -58,11 +64,15 @@ def snapshot(data, now, max_age):
             for key in ("MAX_CPU", "CPU_USAGE", "MAX_MEM", "MEM_USAGE")
         )
         fresh = monitored > 0 and 0 <= now - monitored <= max_age
-        # A disabled, unmonitored or stale host must never advertise headroom.
-        usable = state == 2 and fresh and cpu_max > 0 and mem_max > 0
+        # VM_MAD is the native virtualization driver, not a name heuristic.
+        # Do not offer nested container capacity as new runner VM capacity.
+        usable = (driver == "kvm" and state == 2 and fresh
+                  and cpu_max > 0 and mem_max > 0)
         rows.append({
             "host_id": host_id,
             "name": name,
+            "vm_driver": driver,
+            "cluster_id": cluster_id,
             "state": state,
             "last_monitored_unix": monitored,
             "fresh": fresh,
