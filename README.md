@@ -4,9 +4,35 @@
 
 Documentation-first project for reproducible, low-touch installation of Ubuntu 26.10 KVM hypervisor nodes, with a future OpenNebula 7.4 management frontend on `webclip`.
 
-**Status: initial design and installer work in progress; no hardware deployed.**
+**Status:** see [deployment status](docs/deployment-status.md). The webclip front end is live, the nebula-7550 node is deployed, and the LXC host and CI VM are running.
 
-## Goals
+## Fleet goals (owner, 30 Nov 2026)
+
+A fleet of boxes is coming. Two standing goals, each a maintained process in this repo, not a one-off note:
+
+1. **Any new server, straight from USB to a managed node.**
+   - The owner names a new machine: an X99 desktop, a Precision 7550 laptop or anything else. One USB stick installs it unattended.
+   - It comes up as an OpenNebula KVM node, joins Tailscale, registers with the webclip front end in its own cluster, gets the host policy, and passes `verify-node`. It is then ready for the agent to manage.
+   - No per-machine editing:
+     - NICs are found by type and disks by rule;
+     - UEFI and legacy boot both work;
+     - laptop power settings apply only when a battery is present.
+   - Secrets (the Tailscale key, a Wi-Fi PSK) live only on the stick and are shredded at first boot. They are never in git.
+   - Proven in a throwaway VM before the stick is called ready.
+2. **Every server kept patched: security updates, full upgrades and kernels.**
+   - Scope: larry, webclip, claw, firestar and nebula-7550, plus every node the stick adds.
+   - One plan covers:
+     - unattended security patches;
+     - staged full upgrades and kernel upgrades;
+     - the order of servers;
+     - reboot windows and who approves them;
+     - a snapshot or rollback before each change;
+     - post-reboot checks (the nebula-7550 checklist is the model);
+     - what must never reboot unattended.
+   - It includes a calendar and a record of each run.
+   - It is driven through OpenNebula where tooling allows, so that adding a box adds no manual work.
+
+## Original goals
 
 - Boot a per-node Ubuntu Server 26.10 USB image, install the OS on an explicitly selected disk, then complete first-boot configuration.
 - Deploy native KVM/QEMU/libvirt, baseline VFIO and RDMA tooling, and Tailscale access.
