@@ -25,15 +25,29 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/installer"
-          docker pull --platform linux/amd64 ubuntu:26.04
-          builder_id=$(docker image inspect --format '{{.Id}}' ubuntu:26.04)
-          builder_digest=$(docker image inspect --format '{{index .RepoDigests 0}}' ubuntu:26.04)
+          # Pair the qualified builder digest with an explicit signed Ubuntu archive snapshot.
+          # Refresh both together in a reviewed CI change; never pin host runtime updates.
+          builder_ref=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+          apt_snapshot=20261204T040000Z
+          docker pull --platform linux/amd64 "$builder_ref"
+          builder_id=$(docker image inspect --format '{{.Id}}' "$builder_ref")
+          builder_digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$builder_ref")
           printf 'source_commit=%s\nsource_tree=%s\nbuilder_image=%s\nbuilder_id=%s\n' \
             "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})" "$builder_digest" "$builder_id" \
             > "$RUNNER_TEMP/installer/build-receipt.txt"
+          printf 'apt_snapshot=%s\n' "$apt_snapshot" >> "$RUNNER_TEMP/installer/build-receipt.txt"
           docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" -v "$RUNNER_TEMP/installer:/out" \
-            -e PYTHONDONTWRITEBYTECODE=1 "$builder_id" bash -euo pipefail -c '
+            -e PYTHONDONTWRITEBYTECODE=1 -e APT_SNAPSHOT="$apt_snapshot" "$builder_id" bash -euo pipefail -c '
+              # Applies also to build-iso.sh's offline Wi-Fi package download.
+              printf "APT::Snapshot \"%s\";\n" "$APT_SNAPSHOT" > /etc/apt/apt.conf.d/50mynebula-snapshot
               apt-get update -q
+              apt-get indextargets --format "\$(URI)" > /out/apt-index-uris.txt
+              test -s /out/apt-index-uris.txt
+              if grep -vF "snapshot.ubuntu.com/ubuntu/$APT_SNAPSHOT/" /out/apt-index-uris.txt; then
+                echo "Unexpected non-snapshot APT index" >&2
+                exit 1
+              fi
+              chmod a+r /out/apt-index-uris.txt
               apt-get install -y -q --no-install-recommends ca-certificates curl \
                 cloud-init dosfstools fdisk gpgv grub-common jq sudo systemd ubuntu-keyring xorriso python3-yaml
               dpkg-query -W | LC_ALL=C sort > /out/build-packages.tsv
@@ -65,6 +79,7 @@ jobs:
             ${{ runner.temp }}/installer/installer.sha256
             ${{ runner.temp }}/installer/build-receipt.txt
             ${{ runner.temp }}/installer/build-packages.tsv
+            ${{ runner.temp }}/installer/apt-index-uris.txt
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
