@@ -71,3 +71,27 @@ https://manpages.ubuntu.com/manpages/resolute/man1/gnutimeout.1.html ;
 https://docs.opennebula.io/7.4/product/cluster_configuration/hosts_and_clusters/hosts/ ;
 https://github.com/OpenNebula/one/wiki/Release-Schedule ;
 https://pypi.org/project/pyone/ .
+
+
+Capacity semantics (draft schema v1): the exact OpenNebula release-7.4.1
+HostShare serializer exposes TOTAL_CPU/TOTAL_MEM (raw monitored ceiling),
+MAX_CPU/MAX_MEM (reservation-adjusted ceiling), and CPU_USAGE/MEM_USAGE
+(allocated shares). Negative reservations permit intentional overcommit.
+Keep native allocation headroom and expose separately the non-overcommitted
+advisory headroom, max(0, min(TOTAL, MAX) - allocated). Zero raw totals
+suppress all headroom; missing totals fail closed. This is still not a
+physical CPU count, actual free RAM, a vCPU/project limit, or permission
+to schedule. CPU units are OpenNebula allocation shares (100 per core
+at the default ceiling); memory is KiB. No new service or dependency.
+Do not reimplement cluster reservation precedence or use real-idle
+metrics as allocated capacity. PyONE 7.3.80 uses the same native pool
+through XML-RPC and adds a 183.7 kB wheel plus dependencies; it offers no
+advantage for this projection. The redacted deployed pool fixture is
+still required before CIFast consumption.
+
+Exact release source and CLI labels:
+https://github.com/OpenNebula/one/blob/release-7.4.1/src/host/HostShare.cc
+https://github.com/OpenNebula/one/blob/release-7.4.1/src/cli/one_helper/onehost_helper.rb
+https://docs.opennebula.io/7.2/product/cloud_system_administration/capacity_planning/overcommitment/
+https://docs.opennebula.io/7.4/software/release_information/release_notes/platform_notes/
+https://pypi.org/project/pyone/

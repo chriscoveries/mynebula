@@ -64,11 +64,12 @@ def snapshot(data, now, max_age):
             number(share[key])
             for key in ("MAX_CPU", "CPU_USAGE", "MAX_MEM", "MEM_USAGE")
         )
+        cpu_total, mem_total = (number(share[key]) for key in ("TOTAL_CPU", "TOTAL_MEM"))
         fresh = monitored > 0 and 0 <= now - monitored <= max_age
         # VM_MAD is the native virtualization driver, not a name heuristic.
         # Do not offer nested container capacity as new runner VM capacity.
         usable = (driver == "kvm" and state == 2 and fresh
-                  and cpu_max > 0 and mem_max > 0)
+                  and min(cpu_total, mem_total, cpu_max, mem_max) > 0)
         rows.append({
             "host_id": host_id,
             "name": name,
@@ -77,12 +78,22 @@ def snapshot(data, now, max_age):
             "state": state,
             "last_monitored_unix": monitored,
             "fresh": fresh,
+            # TOTAL is the raw monitored ceiling; MAX includes reservations
+            # and may exceed TOTAL when OpenNebula allows overcommit.
+            "cpu_total_percent": cpu_total,
+            "memory_total_kib": mem_total,
             "cpu_max_percent": cpu_max,
             "cpu_allocated_percent": cpu_alloc,
             "memory_max_kib": mem_max,
             "memory_allocated_kib": mem_alloc,
             "cpu_unallocated_percent": max(0, cpu_max - cpu_alloc) if usable else None,
             "memory_unallocated_kib": max(0, mem_max - mem_alloc) if usable else None,
+            "cpu_nonovercommitted_unallocated_percent": (
+                max(0, min(cpu_total, cpu_max) - cpu_alloc) if usable else None
+            ),
+            "memory_nonovercommitted_unallocated_kib": (
+                max(0, min(mem_total, mem_max) - mem_alloc) if usable else None
+            ),
         })
     return {"schema_version": 1, "observed_at_unix": now,
             "max_monitor_age_seconds": max_age,
