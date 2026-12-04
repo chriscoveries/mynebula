@@ -68,6 +68,12 @@ if [[ "$1" == --universal ]]; then
   boot="$(xorriso -indev "$TMP/node.iso" -report_el_torito plain 2>&1)"
   grep -Eq 'El Torito boot img.* BIOS ' <<<"$boot"
   grep -Eq 'El Torito boot img.* UEFI ' <<<"$boot"
+  # Installed GRUB creates grubenv. The BIOS search must skip the ISO itself.
+  grubenv=$(xorriso -indev "$TMP/node.iso" -find / -name grubenv -exec echo)
+  if [[ -n "$grubenv" ]]; then
+    echo 'The ISO contains an installed GRUB marker; refusing to build' >&2
+    exit 2
+  fi
   private_start=$(sfdisk --json "$TMP/node.iso" | jq -er '
     .partitiontable | select(.label == "gpt" and .sectorsize == 512) |
     .partitions[] |

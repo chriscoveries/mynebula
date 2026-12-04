@@ -26,14 +26,20 @@ menuentry 'Boot existing disk' --id mynebula-local {
             fi
         fi
     else
-        if search --no-floppy --file --set=installed /boot/grub/grub.cfg; then
-            if [ "$installed" != "$root" ] && [ -f "($installed)/etc/os-release" ]; then
-                set installer_root=$root
-                set root=$installed
-                configfile /boot/grub/grub.cfg
-                set root=$installer_root
+        set installer_root=$root
+        set installer_prefix=$prefix
+        for boot_dir in /boot/grub /grub; do
+            unset installed
+            if search --no-floppy --file --set=installed "$boot_dir/grubenv"; then
+                if [ "$installed" != "$installer_root" ] && [ -f "($installed)$boot_dir/grub.cfg" ]; then
+                    set root=$installed
+                    set prefix="($installed)$boot_dir"
+                    configfile "$boot_dir/grub.cfg"
+                    set root=$installer_root
+                    set prefix=$installer_prefix
+                fi
             fi
-        fi
+        done
     fi
     echo 'No local Ubuntu boot loader found. Choose a menu entry or use the firmware boot menu.'
     set timeout=-1

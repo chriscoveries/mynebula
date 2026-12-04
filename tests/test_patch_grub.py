@@ -39,7 +39,12 @@ class GrubTests(unittest.TestCase):
         self.assertIn("set timeout=10\n", defaults)
         self.assertIn("unset fallback\n", defaults)
         self.assertIn('chainloader "($installed)/EFI/ubuntu/shimx64.efi"', existing)
-        self.assertIn("configfile /boot/grub/grub.cfg", existing)
+        self.assertIn("for boot_dir in /boot/grub /grub; do", existing)
+        self.assertIn(
+            'search --no-floppy --file --set=installed "$boot_dir/grubenv"', existing
+        )
+        self.assertIn('configfile "$boot_dir/grub.cfg"', existing)
+        self.assertIn('"$installed" != "$installer_root"', existing)
         self.assertIn('"$installed" != "$root"', existing)
         self.assertIn("set timeout=-1", existing)
         self.assertNotIn("/casper", existing)
