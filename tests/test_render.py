@@ -201,6 +201,72 @@ class RenderTests(unittest.TestCase):
                     run.assert_not_called()
                     write.assert_not_called()
 
+    def test_discovery_seed_cannot_authorize_installation(self):
+        media = load_media()
+        seed = {"admin_public_key": PUBLIC_KEY, "discovery_only": True}
+        with patch.object(media, "seed_file", return_value=json.dumps(seed).encode()):
+            self.assertEqual(media.read_seed(Path("unused"))[0], seed)
+        for extra in ({"disk_serial": "APPROVED_123"},
+                      {"tailscale_auth_key": "tskey-auth-fixture"},
+                      {"frontend_oneadmin_public_key": PUBLIC_KEY},
+                      {"wifi": {"ssid": "Fixture", "psk": "fixture-password"}},
+                      {"discovery_only": "true"}):
+            with self.subTest(extra=extra), patch.object(
+                media, "seed_file", return_value=json.dumps(seed | extra).encode()
+            ), self.assertRaises(ValueError):
+                media.read_seed(Path("unused"))
+
+    def test_discovery_never_selects_or_renders_install_disk(self):
+        media = load_media()
+        seed = {"admin_public_key": PUBLIC_KEY, "discovery_only": True}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "autoinstall.yaml"
+            with patch.object(media, "secret_device", return_value="/dev/fixture"), patch.object(
+                media, "mounted", return_value=nullcontext(root)
+            ), patch.object(media, "read_seed", return_value=(seed, "fixture")), patch.object(
+                media, "network_devices", return_value=(["eth0"], [])
+            ), patch.object(media, "live_discovery") as discovery, patch.object(
+                media, "install_target"
+            ) as select, patch.object(media, "run") as run, patch.object(media, "write") as write:
+                with self.assertRaisesRegex(ValueError, "cannot resume"):
+                    media.prepare(target)
+                discovery.assert_called_once_with(PUBLIC_KEY, ["eth0"])
+                select.assert_not_called()
+                run.assert_not_called()
+                write.assert_not_called()
+                with self.assertRaisesRegex(ValueError, "cannot provision"):
+                    media.stage()
+                write.assert_not_called()
+
+    def test_live_discovery_validates_key_only_sshd_before_restart(self):
+        media = load_media()
+        with patch.object(media, "write") as write, patch.object(
+            media, "run"
+        ) as run, patch.object(media.time, "sleep", side_effect=InterruptedError):
+            with self.assertRaises(ValueError):
+                media.live_discovery(PUBLIC_KEY, [])
+            run.assert_not_called()
+            write.assert_not_called()
+            with self.assertRaises(InterruptedError):
+                media.live_discovery(PUBLIC_KEY, ["eth0"])
+            config = write.call_args_list[1].args[1]
+            self.assertIn("AuthenticationMethods publickey\n", config)
+            self.assertIn("PasswordAuthentication no\n", config)
+            self.assertIn("KbdInteractiveAuthentication no\n", config)
+            self.assertIn("PermitRootLogin no\n", config)
+            self.assertIn("AllowUsers ubuntu\n", config)
+            self.assertEqual(write.call_args_list[2].args, (Path("/etc/ssh/sshd_config"), config))
+            self.assertEqual(run.call_args_list[1].args,
+                             ("/usr/sbin/sshd", "-t", "-f", "/run/mynebula-live-sshd.conf"))
+            self.assertEqual(run.call_args_list[2].args, ("systemctl", "restart", "ssh.service"))
+        with patch.object(media, "write") as write, patch.object(
+            media, "run", side_effect=["1000", subprocess.CalledProcessError(1, "sshd")]
+        ) as run, self.assertRaises(subprocess.CalledProcessError):
+            media.live_discovery(PUBLIC_KEY, ["eth0"])
+        self.assertEqual(write.call_count, 2)
+        self.assertEqual(run.call_count, 2)
+
     def test_hardware_hostname_uses_permanent_mac_then_dmi(self):
         media = load_media()
         with tempfile.TemporaryDirectory() as directory:
