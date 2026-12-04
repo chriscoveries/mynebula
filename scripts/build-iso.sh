@@ -5,13 +5,14 @@ usage() {
   cat >&2 <<'EOF'
 Usage:
   bash scripts/build-iso.sh --universal ORIGINAL_UBUNTU_26.04_SERVER.iso \
-    build/nebula-universal-AUTO-WIPES.iso --yes-i-understand-disks-will-be-erased
+    build/nebula-universal-confirm-install.iso --yes-i-understand-disks-will-be-erased
   bash scripts/build-iso.sh ORIGINAL_UBUNTU_26.10_SERVER.iso \
     build/HOST/autoinstall.yaml build/HOST/HOST-AUTO-WIPES.iso \
     --yes-i-understand-disks-will-be-erased
 
-DANGER: A resulting ISO can wipe its configured disk without a prompt.
-Test in a disposable VM first. Requires xorriso and Python 3.
+Test in a disposable VM first. The universal ISO requires local confirmation.
+The private per-host mode can wipe its configured disk without a prompt.
+Requires xorriso and Python 3.
 EOF
 }
 if [[ $# -ne 4 || "$4" != "--yes-i-understand-disks-will-be-erased" ]]; then
@@ -21,7 +22,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 if [[ "$1" == --universal ]]; then
   BASE="$(realpath -e "$2")"
   OUT="$(realpath -m "$3")"
-  [[ -f "$BASE" && "$OUT" == *AUTO-WIPES.iso && ! -e "$OUT" ]] || { usage; exit 2; }
+  [[ -f "$BASE" && "$OUT" == *confirm-install.iso && ! -e "$OUT" ]] || { usage; exit 2; }
   . /etc/os-release
   [[ "$ID" == ubuntu && "$VERSION_ID" == 26.04 && "$(dpkg --print-architecture)" == amd64 ]] || {
     echo 'Universal build requires an Ubuntu 26.04 amd64 build VM' >&2; exit 2;
@@ -34,7 +35,8 @@ if [[ "$1" == --universal ]]; then
     -extract /.disk/info "$TMP/base-info" -extract /boot/grub/grub.cfg "$TMP/grub.cfg"
   grep -Eq '^Ubuntu-Server 26\.04([.[:space:]]|$).*amd64' "$TMP/base-info"
   chmod u+w "$TMP/grub.cfg"
-  python3 "$SCRIPT_DIR/patch-grub.py" "$TMP/grub.cfg"
+  python3 "$SCRIPT_DIR/patch-grub.py" --universal "$TMP/grub.cfg"
+  grub-script-check "$TMP/grub.cfg"
   python3 "$SCRIPT_DIR/render-autoinstall.py" --universal --output "$TMP/media/autoinstall.json"
   cp "$SCRIPT_DIR"/{installer-media.py,firstboot-node.sh,apply-host-policy.sh,verify-node.sh,verify-installer-units.sh,mynebula-firstboot.service} "$TMP/media/"
   cp "$SCRIPT_DIR"/../config/{52mynebula-unattended,99-mynebula.conf,90-mynebula-admin} "$TMP/media/"
@@ -66,6 +68,12 @@ if [[ "$1" == --universal ]]; then
   boot="$(xorriso -indev "$TMP/node.iso" -report_el_torito plain 2>&1)"
   grep -Eq 'El Torito boot img.* BIOS ' <<<"$boot"
   grep -Eq 'El Torito boot img.* UEFI ' <<<"$boot"
+  # Installed GRUB creates grubenv. The BIOS search must skip the ISO itself.
+  grubenv=$(xorriso -indev "$TMP/node.iso" -find / -name grubenv -exec echo)
+  if [[ -n "$grubenv" ]]; then
+    echo 'The ISO contains an installed GRUB marker; refusing to build' >&2
+    exit 2
+  fi
   private_start=$(sfdisk --json "$TMP/node.iso" | jq -er '
     .partitiontable | select(.label == "gpt" and .sectorsize == 512) |
     .partitions[] |

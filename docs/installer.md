@@ -1,6 +1,6 @@
 # Universal Ubuntu 26.04 node installer
 
-The direct-write amd64 image starts Ubuntu autoinstall and provisions an OpenNebula 7.4.1 KVM node. It carries Ubuntu's BIOS and UEFI boot entries and an empty writable FAT partition named `MYNEBCFG`. A missing, ambiguous or already used private volume aborts installation before disk selection.
+The direct-write amd64 image defaults to **Boot existing disk** after 10 seconds. This entry looks for the installed Ubuntu boot loader and leaves the menu open if it cannot boot it. Select **MyNebula install: review the target disk** to start a separate local-console confirmation. After confirmation, Ubuntu autoinstall provisions an OpenNebula 7.4.1 KVM node unattended. The image carries BIOS and UEFI boot entries and an empty writable FAT partition named `MYNEBCFG`. A blank, missing, ambiguous or already used private volume aborts installation before disk selection.
 
 ## OpenNebula package pin
 
@@ -10,18 +10,18 @@ OpenNebula 7.4.2 is an Enterprise maintenance release. It requires a coordinated
 
 ## Build the image
 
-Use an Ubuntu 26.04 amd64 build VM or the hosted installer workflow. Obtain the official Ubuntu Server 26.04 LTS ISO and verify the signed checksum. Install `xorriso`, `dosfstools`, `fdisk`, `jq`, `python3-yaml`, `systemd`, `cloud-init` and `sudo` in the build VM and refresh the signed Ubuntu apt lists. The build captures WPA supplicant with its dependencies for first boot on a Wi-Fi-only node. [Ubuntu ISO verification](https://ubuntu.com/tutorials/how-to-verify-ubuntu)
+Use an Ubuntu 26.04 amd64 build VM or the hosted installer workflow. Obtain the official Ubuntu Server 26.04 LTS ISO and verify the signed checksum. Install `xorriso`, `dosfstools`, `fdisk`, `jq`, `python3-yaml`, `systemd`, `cloud-init`, `sudo` and `grub-common` in the build VM and refresh the signed Ubuntu apt lists. The build captures WPA supplicant with its dependencies for first boot on a Wi-Fi-only node. [Ubuntu ISO verification](https://ubuntu.com/tutorials/how-to-verify-ubuntu)
 
 ```sh
 bash scripts/build-iso.sh --universal ubuntu-26.04.1-live-server-amd64.iso \
-  build/nebula-universal-AUTO-WIPES.iso --yes-i-understand-disks-will-be-erased
+  build/nebula-universal-confirm-install.iso --yes-i-understand-disks-will-be-erased
 ```
 
-Retain the printed SHA-256. The build verifies the enabled shipped systemd units against the Ubuntu 26.04 unit graph, checks both El Torito platforms, and reads back the FAT label and GPT basic-data partition type. The installer verifies the enabled units again in the actual target root before reboot. Use an actual boot to verify either firmware mode.
+Retain the printed SHA-256. The build validates the GRUB script, verifies the enabled shipped systemd units against the Ubuntu 26.04 unit graph, checks both El Torito platforms, and reads back the FAT label and GPT basic-data partition type. The installer verifies the enabled units again in the actual target root before reboot. Use an actual boot to verify either firmware mode.
 
 ## Prepare a server
 
-1. Obtain approval for the exact installation disk using its native udev `ID_SERIAL`. The installer selects the largest eligible writable non-USB disk when the seed omits the serial. Equal largest disks require a unique serial. Installer media and the private volume are excluded along with USB, removable and mounted disks. Supply the exact serial on a physical machine.
+1. Obtain approval for the exact installation disk using its native udev `ID_SERIAL`. Supply that serial in the private file. The installer requires a unique eligible match. Installer media and the private volume are excluded along with USB, removable and mounted disks.
 2. Verify the artifact checksum and identify the intended USB stick by device serial. Write the image to that approved device with a raw image writer. This overwrites the entire USB. Reconnect it and mount its `MYNEBCFG` partition.
 3. Put `private.json` at the partition root. Obtain a short-lived, one-use tagged auth key and the two public keys. Strip public key comments. Enter values on the private volume.
 
@@ -37,19 +37,19 @@ Retain the printed SHA-256. The build verifies the enabled shipped systemd units
 
 Omit `wifi` on wired systems. The installer discovers Ethernet devices by type and configures optional DHCP, with wired paths preferred over Wi-Fi. Before installation, it assigns a `nebula-` hostname derived from a permanent NIC MAC or the DMI serial. The installed node reads optional Wi-Fi credentials from the FAT volume and stores its persistent Netplan configuration with mode 0600. A tagged key can be supplied after local provisioning.
 
-4. Cleanly unmount the volume and select the USB for a one-time boot. At reboot the installed disk must take priority while the private partition stays attached. The installer marks the volume after staging the installed system. A second boot from the same armed USB then stops before any storage action.
+4. Cleanly unmount the volume and select the USB for a one-time boot. At the GRUB menu choose **MyNebula install: review the target disk**. At the local console, verify the displayed model, size, serial and path and enter `1`. The console repeats that identity. Type the displayed `ERASE <serial>` phrase to authorize the wipe. Any other response cancels. At reboot the installed disk must take priority while the private partition stays attached. The installer marks the volume after staging the installed system. The marked media refuses another install attempt before disk selection.
 5. Check the firstboot verification report and frontend enrollment. The node verifies the tagged tailnet connection, OpenNebula 7.4.1, oneadmin SSH and libvirt, `/dev/kvm`, the battery-gated host policy and the update policy. The frontend reads the report over SSH and registers the node in its dedicated cluster. Remove the USB after the private file has been consumed.
 6. To prepare the same stick for a separately approved install, clear its `install-complete` marker and provide a fresh private file and one-use key.
 
 ## New-host checklist
 
-- The qualified OpenNebula `7.4.1-1` ISO came from hosted run `47185070388` at source `b3e4fc186617a891e8145dae29edf95607af453e`. Its archive SHA-256 is `0cde73d91d3d25eacd723a991fdd389e15940936ac8e52d372233b7470e3186e`. Verify the extracted or operator-retained ISO has SHA-256 `8fece4ee7e9db8abc838d0bcefcbc3ff0c9a97e81a84e547f8ae4c5ea56a2d3e`. The disposable guest booted and passed local verification with tagged enrollment pending. [Hosted artifact](https://github.com/chriscoveries/mynebula/actions/runs/47185070388/artifacts/15764976957) · [Guest proof](https://github.com/chriscoveries/mynebula/issues/9#issuecomment-7391671119)
+- Use the `confirm-install` artifact and its recorded archive and ISO hashes after it passes the four guest checks below. The earlier proof only established local provisioning and remains historical. [Guest proof and artifact tracking](https://github.com/chriscoveries/mynebula/issues/9)
 - After the operator authorizes the write, identify the stick by serial, write the verified ISO, and seed `MYNEBCFG` with the approved install disk serial and public keys.
-- Boot the new host once from USB and then from the installed disk. Keep the private volume attached. Read the local verification report and run `sudo /usr/local/sbin/mynebula-verify-node.sh --report /var/lib/mynebula/verification.json` after supplying the authorized tagged key.
+- Boot the new host once from USB, choose the install entry and confirm the exact disk, then reboot from the installed disk. Keep the private volume attached. Read the local verification report and run `sudo /usr/local/sbin/mynebula-verify-node.sh --report /var/lib/mynebula/verification.json` after supplying the authorized tagged key.
 - Use the node's DHCP lease by MAC to find its address before enrollment. Use its tailnet name after enrollment. In a proof VM, the guest DHCP lease can differ from the address recorded by OpenNebula.
 - Firstboot can report services deferred by `needrestart`. This is expected with the manual-restart policy. Check the firstboot exit status and the verifier result when assessing the install.
 - Wait for `verified: true`, confirm front-end SSH as `oneadmin`, and register the node in its dedicated cluster. Confirm host monitor state `on` and use distinct names for the host and its guests.
-- If the install fails, stop and retain the report. The operator retains the previous registered image from source `a25f4db64d9324ee4e30b9f24f26c79de4a49db8`. Verify its ISO SHA-256 `bd8f450ebfb0e67d81b95aefe92e9569cc4e8fc25ede0366fbf2323f8a03093d` before using it. Re-arm only the approved target after the operator authorizes a fresh install.
+- If the install fails, stop and retain the report. The earlier unattended image remains retained for recovery evidence. Re-arm only the approved target after the operator authorizes a fresh install.
 
 The supplied admin public key logs in as `hyper`. SSH password authentication stays disabled, and `hyper` can run `sudo -n` for recovery even if firstboot has not completed. Use a dedicated administrator key.
 
@@ -61,9 +61,18 @@ Keep the private volume attached while enrollment is pending. Add an authorized 
 
 ## Disposable proof
 
+Run these four checks against the same candidate ISO before a physical USB write. Use an installed test system that can boot without modifying its disk for the checksum comparison.
+
+| Operator action | Required result |
+| --- | --- |
+| Let the 10-second timer expire with an armed private volume | The existing Ubuntu disk boots and its hash is unchanged |
+| Choose install and type the confirmation shown for the exact disk | Installation and firstboot complete with the verification results below |
+| Choose install, select the displayed disk and decline the erase | The installer stops and the target disk hash is unchanged |
+| Choose install with an empty `MYNEBCFG` | The installer stops before disk selection and the target disk hash is unchanged |
+
 1. Use the approved disposable template with UEFI, a wired NIC and nested KVM. Download the selected CI artifact directly to the operator's staging route and record its source commit. Verify the artifact archive SHA-256 and then verify `installer.sha256` against the extracted ISO. Keep the previous registered ISO available for rollback.
 2. Attach the ISO read-only, one empty disposable system disk, and a separate writable FAT volume labelled `MYNEBCFG`. Seed `private.json` with the disposable system disk's native serial and the two public keys. Leave enrollment open until the operator supplies an authorized key.
-3. Boot the ISO once, then boot the installed system disk with `MYNEBCFG` still attached. Wait for the firstboot oneshot to exit. Require `Result=success`, `ExecMainStatus=0` and an exit timestamp from this boot. The unit can become inactive after success. Run the node verifier in pending-enrollment mode.
+3. Boot the ISO and confirm the disposable target from its local console. Boot the installed system disk with `MYNEBCFG` still attached. Wait for the firstboot oneshot to exit. Require `Result=success`, `ExecMainStatus=0` and an exit timestamp from this boot. The unit can become inactive after success. Run the node verifier in pending-enrollment mode.
 
    ```sh
    sudo systemctl show mynebula-firstboot.service --property=Result,ExecMainStatus,ExecMainExitTimestamp
