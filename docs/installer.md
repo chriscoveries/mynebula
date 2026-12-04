@@ -47,6 +47,25 @@ The supplied admin public key logs in as `hyper`. SSH password authentication st
 
 Use the existing Subiquity early-command and native udev/lsblk checks. Subiquity supports a native largest-disk selector, but its size heuristic cannot establish operator approval; multiple native match candidates may be chosen arbitrarily. Retain the existing uniqueness check and render both the exact serial and device path. The Ubuntu 26.04 installer already ships these facilities; no new package or Python dependency. Canonical maintains Subiquity (GPL-3 license file; [release history](https://github.com/canonical/subiquity/releases), [source](https://github.com/canonical/subiquity), [storage and early-command contracts](https://canonical-subiquity.readthedocs-hosted.com/en/latest/reference/autoinstall-reference.html)). The image still needs an independent disposable boot proof before release; this check alone does not provide live SSH or Tailscale before installation.
 
+## Wired discovery-only boot (experimental)
+
+Use an unarmed private volume with only the administrator key:
+
+```json
+{
+  "discovery_only": true,
+  "admin_public_key": "OPENSSH_PUBLIC_KEY_WITHOUT_COMMENT"
+}
+```
+
+The early command validates this seed, requires a detected wired interface, configures the live ISO's existing SSH service for public-key authentication as `ubuntu` only, and holds the installer indefinitely before disk selection. It does not change the target configuration or mark the volume installed. The live ISO supplies DHCP; actual addressing and an authenticated SSH connection require disposable boot proof. A discovery seed cannot include a disk serial, Wi-Fi credentials, frontend key or enrollment token, and cannot be used by installed firstboot. There is no remote resume trigger. To install, shut down and rearm with a fresh explicitly approved serial and the normal installation seed. Do not use this experimental image on physical hardware before review.
+
+Decision: reuse the Ubuntu Server 26.04 ISO's existing OpenSSH service (10.2p1, principally BSD licensed; amd64 package 608 kB download / 2.8 MB installed, already in the image). No extra runtime package. Subiquity's `ssh` section configures the **target** only; a live cloud-init NoCloud seed could also configure the ephemeral user, but would require a second seed integration and coordination with the existing private FAT reader. Use the existing Subiquity early-command hook and native `sshd -t -f` instead. The standalone live configuration avoids include precedence and disables password, keyboard-interactive and root login. [Canonical security overview](https://github.com/canonical/subiquity/blob/main/doc/explanation/security-overview.rst), [cloud-init interaction](https://canonical-subiquity.readthedocs-hosted.com/en/latest/explanation/cloudinit-autoinstall-interaction.html), [OpenSSH source](https://github.com/openssh/openssh-portable), [Ubuntu package](https://packages.ubuntu.com/resolute/openssh-server), [sshd_config](https://man.openbsd.org/sshd_config).
+
+Tailscale live enrollment is still separate work. A memory-state ephemeral device avoids copying node credentials across reboot, but needs a separately scoped bootstrap key and owner-approved tag/ACL. Do not consume the installed node's one-use key in live discovery. [Tailscale ephemeral nodes](https://tailscale.com/docs/features/ephemeral-nodes). Verify trusted host identity before connecting over LAN; a live SSH host-key trust policy is required before unattended remote control.
+
+Acceptance gate: disposable VM with two disks (including an approved-looking fixture disk) and Ethernet. Prove DHCP, key login, password and wrong-key rejection, no writes to either disk, no storage selection, and no install after interrupting the hold. Prove normal installation mode still works in a separate disposable boot. The live user has sudo on the installer ISO: this feature is for authorized administrators only. Unit tests use mocks and cannot establish these live properties.
+
 ## Enrollment pending
 
 Firstboot installs OpenNebula, authorizes the frontend oneadmin key and applies the host policy before attempting Tailscale enrollment. If the private volume has no key, firstboot exits successfully after local verification. Its report at `/var/lib/mynebula/verification.json` shows `local_verified: true`, `tailscale: "pending"` and `verified: false`. The frontend waits for a fully verified report.
