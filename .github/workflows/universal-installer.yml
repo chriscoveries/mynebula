@@ -38,7 +38,7 @@ jobs:
           printf 'apt_snapshot=%s\n' "$apt_snapshot" >> "$RUNNER_TEMP/installer/build-receipt.txt"
           docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" -v "$RUNNER_TEMP/installer:/out" \
             -e PYTHONDONTWRITEBYTECODE=1 -e APT_SNAPSHOT="$apt_snapshot" "$builder_id" bash -euo pipefail -c '
-              # Applies also to build-iso.sh's offline Wi-Fi package download.
+              # Applies also to the offline Wi-Fi package download in build-iso.sh.
               printf "APT::Snapshot \"%s\";\n" "$APT_SNAPSHOT" > /etc/apt/apt.conf.d/50mynebula-snapshot
               apt-get update -q
               apt-get indextargets --format "\$(URI)" > /out/apt-index-uris.txt
