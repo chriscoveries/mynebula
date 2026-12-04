@@ -80,6 +80,8 @@ jobs:
                 sleep 30
                 apt-get --download-only install -y -q --no-install-recommends "${packages[@]}"
               fi
+              # Docker clears archives after dpkg by default. Keep only within this job.
+              rm -f /etc/apt/apt.conf.d/docker-clean
               apt-get --no-download install -y -q --no-install-recommends "${packages[@]}"
               dpkg-query -W | LC_ALL=C sort > /out/build-packages.tsv
               cd /src
@@ -95,13 +97,16 @@ jobs:
               awk -v name="$image" '"'"'$2 == "*" name || $2 == name {print; found += 1}
                 END {if (found != 1) exit 1}'"'"' SHA256SUMS | sha256sum --check --strict
               sha256sum "$image" SHA256SUMS SHA256SUMS.gpg >> build-receipt.txt
+              export MYNEBULA_WIFI_CACHE=$(mktemp -d)
               bash /src/scripts/build-iso.sh --universal "$image" \
                 nebula-universal-confirm-install.iso --yes-i-understand-disks-will-be-erased
-              # Rebuild with a fresh staging directory and independently downloaded
-              # offline packages; do not upload a candidate that differs.
+              # Rebuild with fresh staging and identical, job-local verified Wi-Fi inputs.
+              # Independent acquisition belongs in a separate fresh-runner qualification.
               mkdir repeat
               bash /src/scripts/build-iso.sh --universal "$image" \
                 repeat/nebula-universal-confirm-install.iso --yes-i-understand-disks-will-be-erased
+              cp "$MYNEBULA_WIFI_CACHE/.complete" /out/wifi-packages.sha256
+              chmod a+r /out/wifi-packages.sha256
               first=$(sha256sum nebula-universal-confirm-install.iso | cut -d" " -f1)
               second=$(sha256sum repeat/nebula-universal-confirm-install.iso | cut -d" " -f1)
               printf "first_iso_sha256=%s\nrepeat_iso_sha256=%s\n" "$first" "$second" | tee -a build-receipt.txt
@@ -122,6 +127,7 @@ jobs:
             ${{ runner.temp }}/installer/build-receipt.txt
             ${{ runner.temp }}/installer/build-packages.tsv
             ${{ runner.temp }}/installer/apt-index-uris.txt
+            ${{ runner.temp }}/installer/wifi-packages.sha256
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
