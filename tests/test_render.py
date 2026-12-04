@@ -291,6 +291,34 @@ class PrepareTests(unittest.TestCase):
         ):
             self.media.install_target([], "/dev/vdb", None, "/dev/sr0")
 
+    def test_exact_serial_selects_the_named_disk_even_if_another_is_larger(self):
+        approved = {
+            "path": "/dev/vda",
+            "kname": "vda",
+            "type": "disk",
+            "ro": False,
+            "rm": False,
+            "tran": None,
+            "size": self.target["size"],
+            "model": self.target["model"],
+            "maj:min": self.target["device_number"],
+            "mountpoints": [None],
+        }
+        larger = dict(approved, path="/dev/vdc", kname="vdc", size=2 * approved["size"])
+        with (
+            patch.object(Path, "resolve", autospec=True, side_effect=lambda path: path),
+            patch.object(
+                self.media,
+                "properties",
+                side_effect=[{"ID_SERIAL": "another-disk"}, {"ID_SERIAL": self.serial}],
+            ),
+        ):
+            selected = self.media.install_target(
+                [larger, approved], "/dev/vdb", self.serial, "/dev/sr0"
+            )
+        self.assertEqual(selected["path"], approved["path"])
+        self.assertEqual(selected["serial"], self.serial)
+
 
 if __name__ == "__main__":
     unittest.main()

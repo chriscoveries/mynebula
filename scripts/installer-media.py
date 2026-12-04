@@ -219,7 +219,7 @@ def confirm_target(selected, source, output):
     print(f"\nConfirm erase of {description}.", file=output)
     answer = f"ERASE {selected['serial']}"
     print(
-        f"Type {answer} and press Enter to authorize the erase.",
+        f"Type {answer} and press Enter to erase. Press Enter alone to cancel.",
         file=output,
         flush=True,
     )
