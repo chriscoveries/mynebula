@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read onehost list --json from stdin; emit a read-only CPU/memory snapshot.
+"""Read onehost list --json from stdin or query it explicitly; emit a snapshot.
 
 OpenNebula owns placement and allocation. This is an advisory projection for
 operators and CIFast, never an admission or reservation mechanism.
@@ -9,6 +9,7 @@ remain visible but cannot contribute a second copy of the same resources.
 import argparse
 import json
 import re
+import subprocess
 import sys
 import time
 
@@ -92,13 +93,32 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--max-age", type=int, required=True,
                         help="maximum acceptable monitoring age in seconds")
+    parser.add_argument("--query", action="store_true",
+                        help="query the local OpenNebula CLI under the current account")
+    parser.add_argument("--timeout", type=int, default=15,
+                        help="native query timeout in seconds (default: 15)")
     args = parser.parse_args()
     if args.max_age <= 0:
         parser.error("--max-age must be positive")
+    if args.timeout <= 0:
+        parser.error("--timeout must be positive")
     try:
-        data = json.load(sys.stdin, object_pairs_hook=unique_keys)
+        if args.query:
+            # Publish nothing until the native CLI has completed successfully.
+            # Do not forward its diagnostic output (may contain private details).
+            raw = subprocess.run(
+                ["onehost", "list", "--json"], stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                check=True, timeout=args.timeout,
+            ).stdout
+            data = json.loads(raw, object_pairs_hook=unique_keys)
+        else:
+            data = json.load(sys.stdin, object_pairs_hook=unique_keys)
         result = snapshot(data, int(time.time()), args.max_age)
-    except (KeyError, TypeError, ValueError, OSError):
+    except (OSError, subprocess.SubprocessError):
+        print("MyNebula capacity snapshot query or read failed", file=sys.stderr)
+        return 1
+    except (KeyError, TypeError, ValueError):
         print("MyNebula capacity snapshot refused invalid host pool", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True))

@@ -1,8 +1,12 @@
 import copy
 import importlib.util
+import json
+import os
 import pathlib
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
 
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "scripts/fleet-capacity.py"
@@ -103,6 +107,48 @@ class TestCapacity(unittest.TestCase):
         )
         self.assertEqual(run.returncode, 1)
         self.assertEqual(run.stdout, "")
+
+    def query_fixture(self, program, *args):
+        with tempfile.TemporaryDirectory() as directory:
+            command = pathlib.Path(directory) / "onehost"
+            if program is not None:
+                command.write_text(
+                    "#!" + sys.executable + "\n"
+                    "import sys, time\n"
+                    "assert sys.argv[1:] == ['list', '--json']\n" + program,
+                    encoding="utf-8",
+                )
+                command.chmod(0o700)
+            return subprocess.run(
+                [sys.executable, str(SCRIPT), "--max-age", "60", "--query", *args],
+                env={**os.environ, "PATH": directory}, input="", text=True,
+                capture_output=True, timeout=10, check=False,
+            )
+
+    def test_query_success_only_emits_projection(self):
+        raw = json.dumps(pool(host(LAST_MON_TIME=str(int(time.time())),
+                                   TEMPLATE={"PRIVATE": "fixture-sensitive"})))
+        result = self.query_fixture("print(" + repr(raw) + ")")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["hosts"][0]["cpu_unallocated_percent"], 500)
+        self.assertNotIn("fixture-sensitive", result.stdout)
+
+    def test_query_failure_discards_even_valid_json(self):
+        result = self.query_fixture(
+            "print('{\"HOST_POOL\": null}')\n"
+            "print('fixture-sensitive', file=sys.stderr)\n"
+            "sys.exit(3)"
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertNotIn("fixture-sensitive", result.stderr)
+
+    def test_query_timeout_missing_cli_and_invalid_json(self):
+        for program in (None, "time.sleep(30)", "print('not json')"):
+            with self.subTest(program=program):
+                result = self.query_fixture(program, "--timeout", "1")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
 
 
 if __name__ == "__main__":
