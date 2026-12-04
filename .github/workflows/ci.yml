@@ -15,3 +15,38 @@ jobs:
       - run: python -m unittest discover -s tests -v
       - run: python -m py_compile scripts/*.py
       - run: bash -n scripts/*.sh
+
+  # Temporary exact-artifact qualification for #23; remove before merging.
+  verify-candidate:
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 23 && github.event.pull_request.head.repo.full_name == 'chriscoveries/mynebula' && github.head_ref == 'p0/verify-installer-handoff'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Download exact approved CI ZIP without extraction
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl --version
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 30 --max-time 600 --retry 2 \
+            --header "Authorization: Bearer ${GH_TOKEN}" \
+            --header 'Accept: application/vnd.github+json' \
+            --header 'X-GitHub-Api-Version: 2022-11-28' \
+            --output "$RUNNER_TEMP/mynebula-candidate.zip" \
+            https://api.github.com/repos/chriscoveries/mynebula/actions/artifacts/15847801439/zip
+      - name: Verify original archive and ISO against reviewed #21 receipt
+        run: |
+          python3 scripts/verify-installer-handoff.py "$RUNNER_TEMP/mynebula-candidate.zip" \
+            --source-commit 56f15e0654a0f733990930f674942cff02464c44 \
+            --iso-sha256 aef5b240dbfb42be70ba4e00cce2674cbd106779795c51571826c6250d32145d \
+            --zip-sha256 e72e3baf2c49c3ce6b464e543b17550380dfc1bc76b76858010a17ec4b66c11d
+      - name: Remove disposable download
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/mynebula-candidate.zip"
