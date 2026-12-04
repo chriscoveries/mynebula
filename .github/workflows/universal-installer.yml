@@ -15,7 +15,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    # Snapshot service can be slow; bound the cold build including two ISO passes.
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,6 +60,9 @@ jobs:
                 "Dir::Etc::sourceparts \"/etc/apt/mynebula-sources\";" \
                 > /etc/apt/apt.conf.d/50mynebula-snapshot
               printf "Acquire::https::CaInfo \"/tmp/runner-ca.crt\";\n" > /etc/apt/apt.conf.d/51mynebula-ca
+              # Native APT acquisition controls apply to offline Wi-Fi packages too.
+              printf "%s\n" "Acquire::Retries 5;" "Acquire::https::Timeout 30;" \
+                > /etc/apt/apt.conf.d/52mynebula-retries
               apt-get -o APT::Update::Error-Mode=any update -q
               apt-get indextargets --format "\$(URI)" > /out/apt-index-uris.txt
               test -s /out/apt-index-uris.txt
@@ -67,8 +71,16 @@ jobs:
                 exit 1
               fi
               chmod a+r /out/apt-index-uris.txt
-              apt-get install -y -q --no-install-recommends ca-certificates curl \
-                cloud-init dosfstools fdisk gpgv grub-common jq sudo systemd ubuntu-keyring xorriso python3-yaml
+              # Retry acquisition only, using the same signed indexes and retained
+              # verified archives. Do not retry a partially executed dpkg transaction.
+              packages=(ca-certificates curl cloud-init dosfstools fdisk gpgv grub-common
+                jq sudo systemd ubuntu-keyring xorriso python3-yaml)
+              if ! apt-get --download-only install -y -q --no-install-recommends "${packages[@]}"; then
+                echo "Snapshot acquisition failed; retrying once with the same indexes" >&2
+                sleep 30
+                apt-get --download-only install -y -q --no-install-recommends "${packages[@]}"
+              fi
+              apt-get --no-download install -y -q --no-install-recommends "${packages[@]}"
               dpkg-query -W | LC_ALL=C sort > /out/build-packages.tsv
               cd /src
               python3 -m unittest discover -s tests -v
