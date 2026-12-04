@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import termios
+import time
 from tempfile import mkdtemp
 
 
@@ -441,6 +442,38 @@ def consume():
     (STATE / "private-media.json").unlink(missing_ok=True)
 
 
+def stop_before_install():
+    """Hold the early command on refusal; never return to Subiquity's error shell."""
+    message = "MyNebula installation stopped. Remove the USB after powering off."
+    print(message, file=sys.stderr, flush=True)
+    try:
+        with install_console() as (source, output):
+            print(message, file=output)
+            print("Type POWER OFF and press Enter to shut down.", file=output, flush=True)
+            while True:
+                reply = source.readline(32)
+                if not reply:
+                    break
+                if reply == "POWER OFF\n":
+                    try:
+                        run("systemctl", "poweroff")
+                        print("Power-off requested.", file=output, flush=True)
+                    except (OSError, subprocess.CalledProcessError):
+                        print("Power-off failed. Use the physical power button.", file=output, flush=True)
+                    break
+                print("Installation remains stopped. Type POWER OFF to shut down.",
+                      file=output, flush=True)
+            # Keep the local stop screen visible until shutdown, even after EOF.
+            while True:
+                time.sleep(3600)
+    except (ValueError, OSError, termios.error):
+        print("No local console available. Use the physical power button.",
+              file=sys.stderr, flush=True)
+    # No local VT: still hold the early command instead of arming installation.
+    while True:
+        time.sleep(3600)
+
+
 def main():
     try:
         match sys.argv[1:]:
@@ -458,6 +491,8 @@ def main():
                 )
     except (ValueError, OSError, termios.error, subprocess.CalledProcessError) as error:
         print(f"MyNebula media: {error}", file=sys.stderr)
+        if sys.argv[1:] == ["prepare"]:
+            stop_before_install()
         return 1
     return 0
 
