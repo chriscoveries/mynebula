@@ -59,6 +59,24 @@ class TestDiskEquality(unittest.TestCase):
                         "-b", str(self.before), str(overlay)], check=True)
         self.assert_refused(self.proof(after=overlay, fmt="qcow2"))
 
+    def test_partial_raw_sector_refused(self):
+        # Even identical partial-sector files are not complete disk fixtures.
+        self.before.write_bytes(self.before.read_bytes() + b"x")
+        self.after.write_bytes(self.before.read_bytes())
+        self.assert_refused(self.proof())
+
+    def test_external_qcow2_data_refused(self):
+        # Both images read as zeros, so content comparison alone would pass.
+        self.before.write_bytes(bytes(4096))
+        external = self.root / "external.qcow2"
+        data = self.root / "external.raw"
+        subprocess.run(["qemu-img", "create", "-f", "qcow2", "-o",
+                        f"data_file={data},data_file_raw=on",
+                        str(external), "4096"], check=True)
+        subprocess.run(["qemu-img", "compare", "-f", "raw", "-F", "qcow2",
+                        str(self.before), str(external)], check=True)
+        self.assert_refused(self.proof(after=external, fmt="qcow2"))
+
     def test_invalid_image(self):
         self.assert_refused(self.proof(after=self.after, fmt="qcow2"))
 

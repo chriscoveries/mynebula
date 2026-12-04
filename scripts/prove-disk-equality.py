@@ -25,8 +25,9 @@ def metadata(path, fmt):
     size = info["virtual-size"]
     detail = info.get("format-specific", {}).get("data", {})
     if (info["format"] != fmt or type(size) is not int or size <= 0
+            or size % 512 or (fmt == "raw" and path.stat().st_size != size)
             or info.get("backing-filename") or info.get("full-backing-filename")
-            or detail.get("data-file") or info.get("encrypted")
+            or "data-file" in detail or detail.get("data-file-raw") or info.get("encrypted")
             or info.get("dirty-flag") or detail.get("corrupt")):
         raise ValueError("expected a clean standalone disk image")
     return size
