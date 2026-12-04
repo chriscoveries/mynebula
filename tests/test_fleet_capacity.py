@@ -1,0 +1,85 @@
+import copy
+import importlib.util
+import pathlib
+import subprocess
+import sys
+import unittest
+
+SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "scripts/fleet-capacity.py"
+SPEC = importlib.util.spec_from_file_location("fleet_capacity", SCRIPT)
+fleet = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(fleet)
+
+
+def host(**overrides):
+    row = {
+        "ID": "7", "NAME": "fixture-host", "STATE": "2",
+        "LAST_MON_TIME": "990",
+        "HOST_SHARE": {
+            "MAX_CPU": "800", "CPU_USAGE": "300",
+            "MAX_MEM": "8388608", "MEM_USAGE": "2097152",
+            "FREE_CPU": "799", "FREE_MEM": "8000000",
+        },
+    }
+    row.update(overrides)
+    return row
+
+
+def pool(rows):
+    return {"HOST_POOL": {"HOST": rows}}
+
+
+class TestCapacity(unittest.TestCase):
+    def test_allocated_not_idle_capacity_and_singleton(self):
+        result = fleet.snapshot(pool(host()), 1000, 60)
+        row = result["hosts"][0]
+        self.assertEqual(row["cpu_unallocated_percent"], 500)
+        self.assertEqual(row["memory_unallocated_kib"], 6291456)
+        self.assertTrue(row["fresh"])
+
+    def test_stale_future_disabled_and_initialising(self):
+        for row in (host(STATE="4"), host(STATE="0"),
+                    host(LAST_MON_TIME="900"), host(LAST_MON_TIME="1001"),
+                    host(LAST_MON_TIME="0")):
+            with self.subTest(row=row):
+                result = fleet.snapshot(pool(row), 1000, 60)["hosts"][0]
+                self.assertIsNone(result["cpu_unallocated_percent"])
+                self.assertIsNone(result["memory_unallocated_kib"])
+
+    def test_overallocated_clamps_and_preserves_usage(self):
+        row = host()
+        row["HOST_SHARE"]["CPU_USAGE"] = "900"
+        row["HOST_SHARE"]["MEM_USAGE"] = "9000000"
+        result = fleet.snapshot(pool(row), 1000, 60)["hosts"][0]
+        self.assertEqual(result["cpu_unallocated_percent"], 0)
+        self.assertEqual(result["memory_unallocated_kib"], 0)
+        self.assertEqual(result["cpu_allocated_percent"], 900)
+
+    def test_empty_and_ordered_pool(self):
+        self.assertEqual(fleet.snapshot({"HOST_POOL": None}, 1000, 60)["hosts"], [])
+        rows = [host(), host(ID=1, NAME="other")]
+        result = fleet.snapshot(pool(rows), 1000, 60)
+        self.assertEqual([row["host_id"] for row in result["hosts"]], [1, 7])
+
+    def test_duplicate_identity_or_bad_number_refused(self):
+        for rows in ([host(), host(NAME="other")],
+                     [host(), host(ID=8)], [host(STATE=True)]):
+            with self.assertRaises(ValueError):
+                fleet.snapshot(pool(rows), 1000, 60)
+        row = copy.deepcopy(host())
+        del row["HOST_SHARE"]["MEM_USAGE"]
+        with self.assertRaises(KeyError):
+            fleet.snapshot(pool(row), 1000, 60)
+
+    def test_cli_refuses_duplicate_keys_without_output(self):
+        run = subprocess.run(
+            [sys.executable, str(SCRIPT), "--max-age", "60"],
+            input='{"HOST_POOL": null, "HOST_POOL": null}',
+            text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(run.returncode, 1)
+        self.assertEqual(run.stdout, "")
+
+
+if __name__ == "__main__":
+    unittest.main()
