@@ -1,27 +1,23 @@
-name: Universal 26.04 installer
+name: Independent ISO qualification (one-off)
 
 on:
-  push:
-    branches: [sol/universal-26.04-node]
   pull_request:
-    # pull_request filters match the base branch; include the safety stack
-    # so its exact-head ISO can be qualified without retargeting or merging.
-    branches: [feat/ventoy-26.04-node, sol/usb-confirm-disk, p0/preflight-stop-console]
-  workflow_dispatch:
+    branches: [p0/iso-build-receipt]
 
 permissions:
   contents: read
 
 jobs:
   build:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'qualify/independent-iso-56f15e0'
     runs-on: ubuntu-24.04
-    # Snapshot service can be slow; bound the cold build including two ISO passes.
+    # Bound fresh acquisition; only one ISO pass for this qualification.
     timeout-minutes: 65
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: 56f15e0654a0f733990930f674942cff02464c44
       - name: Test, verify the Ubuntu source and build
         shell: bash
         run: |
@@ -30,6 +26,7 @@ jobs:
           # Refresh both together in a reviewed CI change; never pin host runtime updates.
           builder_ref=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
           apt_snapshot=20261204T040000Z
+          test "$(git rev-parse HEAD)" = "56f15e0654a0f733990930f674942cff02464c44"
           source_date_epoch=$(git show -s --format=%ct HEAD)
           docker pull --platform linux/amd64 "$builder_ref"
           builder_id=$(docker image inspect --format '{{.Id}}' "$builder_ref")
@@ -100,29 +97,28 @@ jobs:
               export MYNEBULA_WIFI_CACHE=$(mktemp -d)
               bash /src/scripts/build-iso.sh --universal "$image" \
                 nebula-universal-confirm-install.iso --yes-i-understand-disks-will-be-erased
-              # Rebuild with fresh staging and identical, job-local verified Wi-Fi inputs.
-              # Independent acquisition belongs in a separate fresh-runner qualification.
-              mkdir repeat
-              bash /src/scripts/build-iso.sh --universal "$image" \
-                repeat/nebula-universal-confirm-install.iso --yes-i-understand-disks-will-be-erased
               cp "$MYNEBULA_WIFI_CACHE/.complete" /out/wifi-packages.sha256
               chmod a+r /out/wifi-packages.sha256
-              first=$(sha256sum nebula-universal-confirm-install.iso | cut -d" " -f1)
-              second=$(sha256sum repeat/nebula-universal-confirm-install.iso | cut -d" " -f1)
-              printf "first_iso_sha256=%s\nrepeat_iso_sha256=%s\n" "$first" "$second" | tee -a build-receipt.txt
-              test "$first" = "$second"
-              rm repeat/nebula-universal-confirm-install.iso
-              rmdir repeat
               sha256sum nebula-universal-confirm-install.iso > installer.sha256
               chmod a+r nebula-universal-confirm-install.iso installer.sha256 build-receipt.txt build-packages.tsv
             '
-          cat "$RUNNER_TEMP/installer/installer.sha256" >> "$GITHUB_STEP_SUMMARY"
+      - name: Compare independent build with reviewed ISO
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/installer"
+          expected=aef5b240dbfb42be70ba4e00cce2674cbd106779795c51571826c6250d32145d
+          actual=$(sha256sum nebula-universal-confirm-install.iso | cut -d" " -f1)
+          {
+            printf 'reference_run=47340869649\nexpected_iso_sha256=%s\nindependent_iso_sha256=%s\n' "$expected" "$actual"
+            cat build-receipt.txt
+            sha256sum build-packages.tsv apt-index-uris.txt wifi-packages.sha256
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$actual" = "$expected"
       - id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: mynebula-26.04-amd64-confirm-install
+          name: independent-iso-receipt-56f15e0
           path: |
-            ${{ runner.temp }}/installer/nebula-universal-confirm-install.iso
             ${{ runner.temp }}/installer/installer.sha256
             ${{ runner.temp }}/installer/build-receipt.txt
             ${{ runner.temp }}/installer/build-packages.tsv
