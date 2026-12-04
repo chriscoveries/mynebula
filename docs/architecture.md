@@ -44,3 +44,54 @@ KVM/QEMU/libvirt and OVMF on the host. Use libvirt default NAT for first VM smok
 ## Reboot and performance policy
 
 Leave CPU isolation, huge-page reservations, SR-IOV VFs, VFIO overrides and NIC mode changes unset by default. Record the future kernel parameters before a planned maintenance reboot. IOMMU kernel args and BIOS settings should ideally be done before first operational VMs, then measured.
+
+## Advisory CIFast capacity handoff
+
+On the frontend, under an already authorized OpenNebula account, use
+`python3 scripts/fleet-capacity.py --query --max-age 120 --timeout 15`.
+The values are illustrative; choose the actual monitoring interval and query
+budget. The script waits for successful native CLI exit before publishing JSON;
+a failed, timed-out or malformed query emits no snapshot. Stdin remains for
+offline fixtures only; a streaming shell pipeline can publish before upstream
+failure is known. This read-only projection does not provision a guest or
+reserve resources. CIFast owns the guest-level Incus/GARM envelope (#957).
+
+Decision: Python stdlib subprocess.run (PSF license, present with Ubuntu
+24.04 Python 3.12 and 26.04 Python 3.14) wraps the existing OpenNebula 7.4.1
+CLI (Apache-2.0 core). GNU timeout plus buffered shell command substitution
+could enforce the same exit check, but would duplicate wrapper logic; PyONE
+7.3.80 adds a 183.7 kB wheel plus dependencies and separate transport.
+No new dependencies. Exact deployed 7.4.1 redacted pool fixture remains
+required before consumption.
+
+Sources: https://docs.python.org/3.12/library/subprocess.html ;
+https://docs.python.org/3/license.html ; https://packages.ubuntu.com/en/python3 ;
+https://manpages.ubuntu.com/manpages/noble/man1/timeout.1.html ;
+https://manpages.ubuntu.com/manpages/resolute/man1/gnutimeout.1.html ;
+https://docs.opennebula.io/7.4/product/cluster_configuration/hosts_and_clusters/hosts/ ;
+https://github.com/OpenNebula/one/wiki/Release-Schedule ;
+https://pypi.org/project/pyone/ .
+
+
+Capacity semantics (draft schema v1): the exact OpenNebula release-7.4.1
+HostShare serializer exposes TOTAL_CPU/TOTAL_MEM (raw monitored ceiling),
+MAX_CPU/MAX_MEM (reservation-adjusted ceiling), and CPU_USAGE/MEM_USAGE
+(allocated shares). Negative reservations permit intentional overcommit.
+Keep native allocation headroom and expose separately the non-overcommitted
+advisory headroom, max(0, min(TOTAL, MAX) - allocated). Zero raw totals
+suppress all headroom; missing totals fail closed. This is still not a
+physical CPU count, actual free RAM, a vCPU/project limit, or permission
+to schedule. CPU units are OpenNebula allocation shares (100 per core
+at the default ceiling); memory is KiB. No new service or dependency.
+Do not reimplement cluster reservation precedence or use real-idle
+metrics as allocated capacity. PyONE 7.3.80 uses the same native pool
+through XML-RPC and adds a 183.7 kB wheel plus dependencies; it offers no
+advantage for this projection. The redacted deployed pool fixture is
+still required before CIFast consumption.
+
+Exact release source and CLI labels:
+https://github.com/OpenNebula/one/blob/release-7.4.1/src/host/HostShare.cc
+https://github.com/OpenNebula/one/blob/release-7.4.1/src/cli/one_helper/onehost_helper.rb
+https://docs.opennebula.io/7.2/product/cloud_system_administration/capacity_planning/overcommitment/
+https://docs.opennebula.io/7.4/software/release_information/release_notes/platform_notes/
+https://pypi.org/project/pyone/
