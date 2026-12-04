@@ -50,11 +50,32 @@ if [[ "$1" == --universal ]]; then
   bash "$TMP/media/verify-installer-units.sh" "$unit_root"
   visudo -cf "$TMP/media/90-mynebula-admin"
   # Capture resolvable Wi-Fi dependencies even when the build VM has them.
-  # A failed acquisition leaves verified archives in this private staging
-  # directory. Retry once against the same indexes, never install or relax
-  # authentication. Each ISO pass still resolves its own offline bundle.
+  # CI may reuse archives acquired in this disposable builder from the same
+  # signed indexes. Never use a persistent cache or copy unrelated packages.
+  wifi_archives="$TMP/media/wifi-offline"
+  if [[ -n "${MYNEBULA_WIFI_CACHE:-}" ]]; then
+    wifi_archives="$MYNEBULA_WIFI_CACHE"
+    [[ -d "$wifi_archives" && ! -L "$wifi_archives" ]]
+    mkdir -p "$wifi_archives/partial"
+    if [[ ! -e "$wifi_archives/.complete" ]]; then
+      # Resolve the empty-status closure with APT before seeding its cache.
+      apt-get -o Debug::NoLocking=true -o Dir::State::status=/dev/null \
+        -o "Dir::Cache::archives=$TMP/media/wifi-offline" \
+        --print-uris --download-only --no-install-recommends -y install wpasupplicant \
+        > "$TMP/wifi-uris"
+      awk '$1 ~ /^\047https:\/\// && $2 ~ /\.deb$/ {print $2}' "$TMP/wifi-uris" > "$TMP/wifi-names"
+      test -s "$TMP/wifi-names"
+      while IFS= read -r name; do
+        [[ "$name" != */* && "$name" != .* ]]
+        if [[ -f "/var/cache/apt/archives/$name" ]]; then
+          cp -- "/var/cache/apt/archives/$name" "$wifi_archives/"
+        fi
+      done < "$TMP/wifi-names"
+    fi
+  fi
+  # Retry only acquisition; never install or relax authentication.
   wifi_download=(apt-get -o Debug::NoLocking=true -o Dir::State::status=/dev/null
-    -o "Dir::Cache::archives=$TMP/media/wifi-offline"
+    -o "Dir::Cache::archives=$wifi_archives"
     --download-only --no-install-recommends -y install wpasupplicant)
   if ! "${wifi_download[@]}"; then
     echo 'Offline Wi-Fi acquisition failed; retrying once with the same indexes' >&2
@@ -62,6 +83,14 @@ if [[ "$1" == --universal ]]; then
     "${wifi_download[@]}"
   fi
   shopt -s nullglob
+  if [[ "$wifi_archives" != "$TMP/media/wifi-offline" ]]; then
+    # Record the exact successful closure, then verify it before reusing.
+    if [[ ! -e "$wifi_archives/.complete" ]]; then
+      (cd "$wifi_archives" && sha256sum -- *.deb > .complete)
+    fi
+    (cd "$wifi_archives" && sha256sum --check --strict .complete)
+    cp -- "$wifi_archives"/*.deb "$TMP/media/wifi-offline/"
+  fi
   wifi_packages=("$TMP/media/wifi-offline"/wpasupplicant_*.deb)
   [[ ${#wifi_packages[@]} -eq 1 ]]
   rmdir "$TMP/media/wifi-offline/partial"
