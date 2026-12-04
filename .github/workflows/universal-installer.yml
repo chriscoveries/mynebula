@@ -27,7 +27,7 @@ jobs:
             -e PYTHONDONTWRITEBYTECODE=1 ubuntu:26.04 bash -euo pipefail -c '
               apt-get update -q
               apt-get install -y -q --no-install-recommends ca-certificates curl \
-                cloud-init dosfstools fdisk gpgv jq sudo systemd ubuntu-keyring xorriso python3-yaml
+                cloud-init dosfstools fdisk gpgv grub-common jq sudo systemd ubuntu-keyring xorriso python3-yaml
               cd /src
               python3 -m unittest discover -s tests -v
               cd /out
@@ -41,16 +41,16 @@ jobs:
               awk -v name="$image" '"'"'$2 == "*" name || $2 == name {print; found += 1}
                 END {if (found != 1) exit 1}'"'"' SHA256SUMS | sha256sum --check --strict
               bash /src/scripts/build-iso.sh --universal "$image" \
-                nebula-universal-AUTO-WIPES.iso --yes-i-understand-disks-will-be-erased
-              sha256sum nebula-universal-AUTO-WIPES.iso > installer.sha256
-              chmod a+r nebula-universal-AUTO-WIPES.iso installer.sha256
+                nebula-universal-confirm-install.iso --yes-i-understand-disks-will-be-erased
+              sha256sum nebula-universal-confirm-install.iso > installer.sha256
+              chmod a+r nebula-universal-confirm-install.iso installer.sha256
             '
           cat "$RUNNER_TEMP/installer/installer.sha256" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: mynebula-26.04-amd64-installer
+          name: mynebula-26.04-amd64-confirm-install
           path: |
-            ${{ runner.temp }}/installer/nebula-universal-AUTO-WIPES.iso
+            ${{ runner.temp }}/installer/nebula-universal-confirm-install.iso
             ${{ runner.temp }}/installer/installer.sha256
           if-no-files-found: error
           compression-level: 0

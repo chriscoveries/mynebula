@@ -1,9 +1,13 @@
+from contextlib import contextmanager, nullcontext
 import importlib.util
+from io import StringIO
+import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -149,6 +153,143 @@ class RenderTests(unittest.TestCase):
             data = yaml.safe_load(output.read_text())
             self.assertEqual(data["autoinstall"]["identity"]["hostname"], "hypervisor-1")
             self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+
+
+class PrepareTests(unittest.TestCase):
+    def setUp(self):
+        self.media = load_media()
+        self.config = load_render().universal_config()
+        self.serial = "approved-disk-1234"
+        self.seed = {
+            "disk_serial": self.serial,
+            "admin_public_key": "ssh-ed25519 AAAA",
+        }
+        self.target = {
+            "path": "/dev/vda",
+            "serial": self.serial,
+            "model": "Virtio Block Device",
+            "size": 42949672960,
+            "device_number": "252:0",
+            "sysfs": "/sys/devices/pci0000:00/virtio2/block/vda",
+        }
+
+    @contextmanager
+    def console_case(self, reply, after=None):
+        seed = ("/dev/vdb", "1234-ABCD", self.seed, "private-file-sha")
+        console = StringIO()
+        with (
+            patch.object(
+                Path,
+                "read_text",
+                side_effect=["mynebula.install=1", json.dumps(self.config)],
+            ),
+            patch.object(self.media, "install_seed", return_value=seed) as read_seed,
+            patch.object(
+                self.media,
+                "target_snapshot",
+                side_effect=[self.target, after or self.target],
+            ) as disk,
+            patch.object(
+                self.media,
+                "install_console",
+                return_value=nullcontext((StringIO(reply), console)),
+            ),
+            patch.object(self.media, "network_devices", return_value=(["enp4s0"], [])),
+            patch.object(self.media, "hardware_hostname", return_value="nebula-123"),
+            patch.object(self.media, "write") as write,
+        ):
+            yield console, read_seed, disk, write
+
+    def test_default_boot_does_not_enter_prepare(self):
+        with (
+            patch.object(Path, "read_text", return_value="quiet splash"),
+            patch.object(self.media, "install_seed") as read_seed,
+            patch.object(self.media, "write") as write,
+        ):
+            with self.assertRaisesRegex(
+                ValueError, "select the MyNebula install entry"
+            ):
+                self.media.prepare(Path("autoinstall.yaml"))
+        read_seed.assert_not_called()
+        write.assert_not_called()
+
+    def test_confirmed_install_names_disk_twice_and_keeps_unattended_steps(self):
+        path = Path("autoinstall.yaml")
+        with self.console_case(f"1\nERASE {self.serial}\n") as (
+            console,
+            read_seed,
+            disk,
+            write,
+        ):
+            self.media.prepare(path)
+        for value in (
+            "Virtio Block Device",
+            "42,949,672,960 bytes",
+            "serial approved-disk-1234",
+            "/dev/vda",
+        ):
+            self.assertEqual(console.getvalue().count(value), 2)
+        self.assertEqual(read_seed.call_count, 2)
+        self.assertEqual(disk.call_count, 2)
+        self.assertEqual(write.call_count, 2)
+        config_path, contents = write.call_args_list[0].args
+        self.assertEqual(config_path, path)
+        auto = json.loads(contents)["autoinstall"]
+        self.assertEqual(
+            auto["storage"]["layout"]["match"],
+            {"path": "/dev/vda", "serial": self.serial},
+        )
+        self.assertEqual(
+            auto["late-commands"], self.config["autoinstall"]["late-commands"]
+        )
+
+    def test_declined_or_incorrect_confirmation_never_arms_storage(self):
+        for reply in ("no\n", "1\n", "1\n\n", "1\nERASE another-disk\n"):
+            with self.subTest(reply=reply):
+                with self.console_case(reply) as (_, _, disk, write):
+                    with self.assertRaisesRegex(
+                        ValueError, "not selected|not confirmed"
+                    ):
+                        self.media.prepare(Path("autoinstall.yaml"))
+                self.assertEqual(disk.call_count, 1)
+                write.assert_not_called()
+
+    def test_blank_private_volume_never_prompts_or_arms_storage(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(Path, "read_text", return_value="mynebula.install=1"),
+            patch.object(self.media, "secret_device", return_value="/dev/vdb"),
+            patch.object(self.media, "volume_id", return_value="1234-ABCD"),
+            patch.object(
+                self.media, "mounted", return_value=nullcontext(Path(directory))
+            ),
+            patch.object(self.media, "target_snapshot") as disk,
+            patch.object(self.media, "install_console") as console,
+            patch.object(self.media, "write") as write,
+        ):
+            with self.assertRaisesRegex(OSError, "private.json"):
+                self.media.prepare(Path("autoinstall.yaml"))
+        disk.assert_not_called()
+        console.assert_not_called()
+        write.assert_not_called()
+
+    def test_disk_change_after_confirmation_never_arms_storage(self):
+        changed = dict(self.target, device_number="252:16")
+        with self.console_case(f"1\nERASE {self.serial}\n", changed) as (
+            _,
+            _,
+            _,
+            write,
+        ):
+            with self.assertRaisesRegex(ValueError, "disk changed during confirmation"):
+                self.media.prepare(Path("autoinstall.yaml"))
+        write.assert_not_called()
+
+    def test_missing_approved_serial_refuses(self):
+        with self.assertRaisesRegex(
+            ValueError, "requires an approved exact disk_serial"
+        ):
+            self.media.install_target([], "/dev/vdb", None, "/dev/sr0")
 
 
 if __name__ == "__main__":

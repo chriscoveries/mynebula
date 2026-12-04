@@ -31,6 +31,26 @@ class GrubTests(unittest.TestCase):
         self.assertIn("linux /memtest.efi", modified)
         self.assertEqual(module.patch(modified)[1], 0)
 
+    def test_universal_default_only_boots_the_existing_disk(self):
+        original = " linux /casper/vmlinuz ---\n initrd /casper/initrd\n"
+        menu = load_patch().universal_menu(original)
+        defaults, existing, installer = menu.split("menuentry ")
+        self.assertIn("set default=mynebula-local\n", defaults)
+        self.assertIn("set timeout=10\n", defaults)
+        self.assertIn("unset fallback\n", defaults)
+        self.assertIn('chainloader "($installed)/EFI/ubuntu/shimx64.efi"', existing)
+        self.assertIn("configfile /boot/grub/grub.cfg", existing)
+        self.assertIn('"$installed" != "$root"', existing)
+        self.assertIn("set timeout=-1", existing)
+        self.assertNotIn("/casper", existing)
+        self.assertIn(
+            "linux /casper/vmlinuz autoinstall mynebula.install=1 ---", installer
+        )
+
+    def test_universal_refuses_an_unrecognized_iso(self):
+        with self.assertRaisesRegex(ValueError, "kernel or initrd entry is absent"):
+            load_patch().universal_menu(" linux /casper/vmlinuz ---\n")
+
 
 if __name__ == "__main__":
     unittest.main()

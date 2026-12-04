@@ -2,7 +2,7 @@
 
 ## Most important: physical disk destruction
 
-An `autoinstall` kernel argument removes Subiquity's confirmation prompt. The universal image selects a writable non-USB disk, preferring the exact `disk_serial` in the private file when supplied. Without it the largest eligible disk is erased. Confirm and supply the exact serial before a physical installation. A missing or already marked private volume refuses before storage selection. No automated agent may run the image against real disks without explicit approval.
+The universal image defaults to booting an existing Ubuntu installation. Its install entry starts Subiquity with `autoinstall`, and MyNebula requires an exact `disk_serial` in the private file and a typed `ERASE <serial>` on the local console before enabling storage changes. The console displays the model, size, serial and path of the matched disk before the operator selects and confirms it. An empty, missing or already marked private volume refuses before storage selection. No automated agent may run the image against real disks without explicit approval.
 
 ## Credential handling
 

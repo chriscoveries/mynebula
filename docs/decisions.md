@@ -9,7 +9,7 @@ Last reviewed: 2026-11-23.
 | Virtualization | QEMU/KVM with libvirt | OpenNebula node target and direct GPU passthrough |
 | Orchestrator | OpenNebula 7.4 CE later | Remote webclip frontend; dedicated compatibility test required |
 | OpenNebula support | Experimental on host 26.10 | Supported nodes list Ubuntu 24.04/26.04, Debian 12/13 |
-| Installer | Universal Ubuntu 26.04 raw image; portable Subiquity selection | Exact serial for a physical install; largest eligible non-USB disk for an approved generic install |
+| Installer | Universal Ubuntu 26.04 raw image; portable Subiquity selection | Existing Ubuntu disk by default; exact serial and typed local confirmation for installation |
 | Universal enrollment | OpenNebula node 7.4.1, separate cluster per verified tagged host | Install and verify the approved frontend public key and exact package before registration |
 | Universal updates | Security origins only, kernel and hypervisor exclusions, manual reboot and restart | The verifier checks the effective policy after boot |
 | Console access | SSH + out-of-band fallback | Headless GPU-less hardware possible; never make management dependent on VFIO GPU |
