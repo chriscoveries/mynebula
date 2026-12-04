@@ -4,7 +4,9 @@ on:
   push:
     branches: [sol/universal-26.04-node]
   pull_request:
-    branches: [feat/ventoy-26.04-node]
+    # pull_request filters match the base branch; include the safety stack
+    # so its exact-head ISO can be qualified without retargeting or merging.
+    branches: [feat/ventoy-26.04-node, sol/usb-confirm-disk]
   workflow_dispatch:
 
 permissions:
