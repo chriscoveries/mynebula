@@ -31,12 +31,14 @@ menuentry 'Boot existing disk' --id mynebula-local {
         for boot_dir in /boot/grub /grub; do
             unset installed
             if search --no-floppy --file --set=installed "$boot_dir/grubenv"; then
-                if [ "$installed" != "$installer_root" ] && [ -f "($installed)$boot_dir/grub.cfg" ]; then
-                    set root=$installed
-                    set prefix="($installed)$boot_dir"
-                    configfile "$boot_dir/grub.cfg"
-                    set root=$installer_root
-                    set prefix=$installer_prefix
+                if [ "$installed" != "$installer_root" ]; then
+                    if [ -f "($installed)$boot_dir/grub.cfg" ]; then
+                        set root=$installed
+                        set prefix="($installed)$boot_dir"
+                        configfile "$boot_dir/grub.cfg"
+                        set root=$installer_root
+                        set prefix=$installer_prefix
+                    fi
                 fi
             fi
         done
