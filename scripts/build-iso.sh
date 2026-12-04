@@ -50,20 +50,70 @@ if [[ "$1" == --universal ]]; then
   bash "$TMP/media/verify-installer-units.sh" "$unit_root"
   visudo -cf "$TMP/media/90-mynebula-admin"
   # Capture resolvable Wi-Fi dependencies even when the build VM has them.
-  apt-get -o Debug::NoLocking=true -o Dir::State::status=/dev/null \
-    -o "Dir::Cache::archives=$TMP/media/wifi-offline" \
-    --download-only --no-install-recommends -y install wpasupplicant
+  # CI may reuse archives acquired in this disposable builder from the same
+  # signed indexes. Never use a persistent cache or copy unrelated packages.
+  wifi_archives="$TMP/media/wifi-offline"
+  if [[ -n "${MYNEBULA_WIFI_CACHE:-}" ]]; then
+    wifi_archives="$MYNEBULA_WIFI_CACHE"
+    [[ -d "$wifi_archives" && ! -L "$wifi_archives" ]]
+    mkdir -p "$wifi_archives/partial"
+    if [[ ! -e "$wifi_archives/.complete" ]]; then
+      # Resolve the empty-status closure with APT before seeding its cache.
+      apt-get -o Debug::NoLocking=true -o Dir::State::status=/dev/null \
+        -o "Dir::Cache::archives=$TMP/media/wifi-offline" \
+        --print-uris --download-only --no-install-recommends -y install wpasupplicant \
+        > "$TMP/wifi-uris"
+      awk '$1 ~ /^\047https:\/\// && $2 ~ /\.deb$/ {print $2}' "$TMP/wifi-uris" > "$TMP/wifi-names"
+      test -s "$TMP/wifi-names"
+      while IFS= read -r name; do
+        [[ "$name" != */* && "$name" != .* ]]
+        if [[ -f "/var/cache/apt/archives/$name" ]]; then
+          cp -- "/var/cache/apt/archives/$name" "$wifi_archives/"
+        fi
+      done < "$TMP/wifi-names"
+    fi
+  fi
+  # Retry only acquisition; never install or relax authentication.
+  wifi_download=(apt-get -o Debug::NoLocking=true -o Dir::State::status=/dev/null
+    -o "Dir::Cache::archives=$wifi_archives"
+    --download-only --no-install-recommends -y install wpasupplicant)
+  if ! "${wifi_download[@]}"; then
+    echo 'Offline Wi-Fi acquisition failed; retrying once with the same indexes' >&2
+    sleep 30
+    "${wifi_download[@]}"
+  fi
   shopt -s nullglob
+  if [[ "$wifi_archives" != "$TMP/media/wifi-offline" ]]; then
+    # Record the exact successful closure, then verify it before reusing.
+    if [[ ! -e "$wifi_archives/.complete" ]]; then
+      (cd "$wifi_archives" && sha256sum -- *.deb > .complete)
+    fi
+    (cd "$wifi_archives" && sha256sum --check --strict .complete)
+    cp -- "$wifi_archives"/*.deb "$TMP/media/wifi-offline/"
+  fi
   wifi_packages=("$TMP/media/wifi-offline"/wpasupplicant_*.deb)
   [[ ${#wifi_packages[@]} -eq 1 ]]
   rmdir "$TMP/media/wifi-offline/partial"
+  # CI supplies the checked-out commit timestamp. Normalize only the staged
+  # files; xorriso preserves the original ISO file mtimes.
+  fat_options=()
+  iso_dates=()
+  if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
+    [[ "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]] || { echo 'Invalid SOURCE_DATE_EPOCH' >&2; exit 2; }
+    export TZ=UTC
+    find "$TMP/media" "$TMP/grub.cfg" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+    fat_options=(--invariant)
+    iso_dates=(-volume_date uuid "$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y%m%d%H%M%S00)"
+      -volume_date all_file_dates set_to_mtime -boot_image any gpt_disk_guid=volume_date_uuid)
+  fi
   truncate -s 16M "$TMP/private.img"
-  mkfs.vfat -n MYNEBCFG "$TMP/private.img"
+  mkfs.vfat "${fat_options[@]}" -n MYNEBCFG "$TMP/private.img"
   xorriso -indev "$BASE" -outdev "$TMP/node.iso" \
     -map "$TMP/grub.cfg" /boot/grub/grub.cfg \
     -map "$TMP/media/autoinstall.json" /autoinstall.yaml \
     -map "$TMP/media" /mynebula \
     -boot_image any replay -boot_image any appended_part_as=gpt -padding 0 \
+    "${iso_dates[@]}" \
     -append_partition 3 EBD0A0A2-B9E5-4433-87C0-68B6B72699C7 "$TMP/private.img"
   boot="$(xorriso -indev "$TMP/node.iso" -report_el_torito plain 2>&1)"
   grep -Eq 'El Torito boot img.* BIOS ' <<<"$boot"

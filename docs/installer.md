@@ -19,6 +19,12 @@ bash scripts/build-iso.sh --universal ubuntu-26.04.1-live-server-amd64.iso \
 
 Retain the printed SHA-256. The build validates the GRUB script, verifies the enabled shipped systemd units against the Ubuntu 26.04 unit graph, checks both El Torito platforms, and reads back the FAT label and GPT basic-data partition type. The installer verifies the enabled units again in the actual target root before reboot. Use an actual boot to verify either firmware mode.
 
+### CI repeatability gate
+
+CI derives `SOURCE_DATE_EPOCH` from its exact source commit and records it in the receipt. The existing xorriso and dosfstools binaries normalize staged timestamps, ISO/GPT identifiers and the empty FAT seed. The original Ubuntu image is still verified against Canonical's signed checksum. Two builds from fresh staging directories must produce the same SHA-256 before upload. This is a same-builder repeatability gate, not independent-runner or boot qualification. Private per-host mode is unchanged.
+
+Decision: retain the distro tools (both GPL-3.0-or-later). Ubuntu 26.04 packages [xorriso 1.5.6](https://packages.ubuntu.com/resolute/xorriso) and [dosfstools 4.2](https://packages.ubuntu.com/resolute/dosfstools); their direct package dependencies are libc/libisoburn and libc respectively, already installed by CI. The [GNU xorriso project](https://www.gnu.org/software/xorriso/), [xorriso manual](https://manpages.debian.org/bookworm/xorriso/xorriso.1.en.html), and [dosfstools releases](https://github.com/dosfstools/dosfstools/releases) document these native features. [Reproducible Builds guidance](https://reproducible-builds.org/docs/system-images/) and the [Debian live-build implementation](https://salsa.debian.org/live-team/live-build/-/merge_requests/218) demonstrate the epoch approach; adopting the entire live-build framework would replace the existing signed-ISO patch path and add a separate image pipeline. No added packages or services. Identical clones intentionally share media identifiers; continue to require exactly one eligible private volume and qualify BIOS/UEFI boots separately.
+
 ## Prepare a server
 
 1. Obtain approval for the exact installation disk using its native udev `ID_SERIAL`. Supply that serial in the private file. The installer requires a unique eligible match. Installer media and the private volume are excluded along with USB, removable and mounted disks.

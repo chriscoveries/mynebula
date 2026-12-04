@@ -6,7 +6,7 @@ on:
   pull_request:
     # pull_request filters match the base branch; include the safety stack
     # so its exact-head ISO can be qualified without retargeting or merging.
-    branches: [feat/ventoy-26.04-node, sol/usb-confirm-disk]
+    branches: [feat/ventoy-26.04-node, sol/usb-confirm-disk, p0/preflight-stop-console]
   workflow_dispatch:
 
 permissions:
@@ -15,7 +15,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    # Snapshot service can be slow; bound the cold build including two ISO passes.
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -25,11 +26,64 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/installer"
-          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/installer:/out" \
-            -e PYTHONDONTWRITEBYTECODE=1 ubuntu:26.04 bash -euo pipefail -c '
-              apt-get update -q
-              apt-get install -y -q --no-install-recommends ca-certificates curl \
-                cloud-init dosfstools fdisk gpgv grub-common jq sudo systemd ubuntu-keyring xorriso python3-yaml
+          # Pair the qualified builder digest with an explicit signed Ubuntu archive snapshot.
+          # Refresh both together in a reviewed CI change; never pin host runtime updates.
+          builder_ref=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+          apt_snapshot=20261204T040000Z
+          source_date_epoch=$(git show -s --format=%ct HEAD)
+          docker pull --platform linux/amd64 "$builder_ref"
+          builder_id=$(docker image inspect --format '{{.Id}}' "$builder_ref")
+          builder_digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$builder_ref")
+          printf 'source_commit=%s\nsource_tree=%s\nbuilder_image=%s\nbuilder_id=%s\n' \
+            "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})" "$builder_digest" "$builder_id" \
+            > "$RUNNER_TEMP/installer/build-receipt.txt"
+          printf 'apt_snapshot=%s\nsource_date_epoch=%s\n' "$apt_snapshot" "$source_date_epoch" >> "$RUNNER_TEMP/installer/build-receipt.txt"
+          # The minimal Ubuntu builder has no CA bundle until APT installs it.
+          docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" -v "$RUNNER_TEMP/installer:/out" \
+            -v /etc/ssl/certs/ca-certificates.crt:/tmp/runner-ca.crt:ro \
+            -e PYTHONDONTWRITEBYTECODE=1 -e APT_SNAPSHOT="$apt_snapshot" \
+            -e SOURCE_DATE_EPOCH="$source_date_epoch" "$builder_id" bash -euo pipefail -c '
+              # APT::Snapshot alone also fetched live indexes on the first update.
+              # Use one isolated source directory for every APT invocation,
+              # including the offline Wi-Fi package download in build-iso.sh.
+              mkdir -p /etc/apt/mynebula-sources
+              touch /etc/apt/mynebula-empty.list
+              printf "%s\n" \
+                "Types: deb" \
+                "URIs: https://snapshot.ubuntu.com/ubuntu/$APT_SNAPSHOT/" \
+                "Suites: resolute resolute-updates resolute-backports resolute-security" \
+                "Components: main universe restricted multiverse" \
+                "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg" \
+                "Snapshot: no" > /etc/apt/mynebula-sources/ubuntu.sources
+              printf "%s\n" \
+                "Dir::Etc::sourcelist \"/etc/apt/mynebula-empty.list\";" \
+                "Dir::Etc::sourceparts \"/etc/apt/mynebula-sources\";" \
+                > /etc/apt/apt.conf.d/50mynebula-snapshot
+              printf "Acquire::https::CaInfo \"/tmp/runner-ca.crt\";\n" > /etc/apt/apt.conf.d/51mynebula-ca
+              # Native APT acquisition controls apply to offline Wi-Fi packages too.
+              printf "%s\n" "Acquire::Retries 5;" "Acquire::https::Timeout 30;" \
+                > /etc/apt/apt.conf.d/52mynebula-retries
+              apt-get -o APT::Update::Error-Mode=any update -q
+              apt-get indextargets --format "\$(URI)" > /out/apt-index-uris.txt
+              test -s /out/apt-index-uris.txt
+              if grep -vE "^https://snapshot[.]ubuntu[.]com/ubuntu/$APT_SNAPSHOT/" /out/apt-index-uris.txt; then
+                echo "Unexpected non-snapshot APT index" >&2
+                exit 1
+              fi
+              chmod a+r /out/apt-index-uris.txt
+              # Retry acquisition only, using the same signed indexes and retained
+              # verified archives. Do not retry a partially executed dpkg transaction.
+              packages=(ca-certificates curl cloud-init dosfstools fdisk gpgv grub-common
+                jq sudo systemd ubuntu-keyring xorriso python3-yaml)
+              if ! apt-get --download-only install -y -q --no-install-recommends "${packages[@]}"; then
+                echo "Snapshot acquisition failed; retrying once with the same indexes" >&2
+                sleep 30
+                apt-get --download-only install -y -q --no-install-recommends "${packages[@]}"
+              fi
+              # Docker clears archives after dpkg by default. Keep only within this job.
+              rm -f /etc/apt/apt.conf.d/docker-clean
+              apt-get --no-download install -y -q --no-install-recommends "${packages[@]}"
+              dpkg-query -W | LC_ALL=C sort > /out/build-packages.tsv
               cd /src
               python3 -m unittest discover -s tests -v
               cd /out
@@ -42,18 +96,50 @@ jobs:
               gpgv --keyring /usr/share/keyrings/ubuntu-archive-keyring.gpg SHA256SUMS.gpg SHA256SUMS
               awk -v name="$image" '"'"'$2 == "*" name || $2 == name {print; found += 1}
                 END {if (found != 1) exit 1}'"'"' SHA256SUMS | sha256sum --check --strict
+              sha256sum "$image" SHA256SUMS SHA256SUMS.gpg >> build-receipt.txt
+              export MYNEBULA_WIFI_CACHE=$(mktemp -d)
               bash /src/scripts/build-iso.sh --universal "$image" \
                 nebula-universal-confirm-install.iso --yes-i-understand-disks-will-be-erased
+              # Rebuild with fresh staging and identical, job-local verified Wi-Fi inputs.
+              # Independent acquisition belongs in a separate fresh-runner qualification.
+              mkdir repeat
+              bash /src/scripts/build-iso.sh --universal "$image" \
+                repeat/nebula-universal-confirm-install.iso --yes-i-understand-disks-will-be-erased
+              cp "$MYNEBULA_WIFI_CACHE/.complete" /out/wifi-packages.sha256
+              chmod a+r /out/wifi-packages.sha256
+              first=$(sha256sum nebula-universal-confirm-install.iso | cut -d" " -f1)
+              second=$(sha256sum repeat/nebula-universal-confirm-install.iso | cut -d" " -f1)
+              printf "first_iso_sha256=%s\nrepeat_iso_sha256=%s\n" "$first" "$second" | tee -a build-receipt.txt
+              test "$first" = "$second"
+              rm repeat/nebula-universal-confirm-install.iso
+              rmdir repeat
               sha256sum nebula-universal-confirm-install.iso > installer.sha256
-              chmod a+r nebula-universal-confirm-install.iso installer.sha256
+              chmod a+r nebula-universal-confirm-install.iso installer.sha256 build-receipt.txt build-packages.tsv
             '
           cat "$RUNNER_TEMP/installer/installer.sha256" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mynebula-26.04-amd64-confirm-install
           path: |
             ${{ runner.temp }}/installer/nebula-universal-confirm-install.iso
             ${{ runner.temp }}/installer/installer.sha256
+            ${{ runner.temp }}/installer/build-receipt.txt
+            ${{ runner.temp }}/installer/build-packages.tsv
+            ${{ runner.temp }}/installer/apt-index-uris.txt
+            ${{ runner.temp }}/installer/wifi-packages.sha256
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+      - name: Publish exact build handoff
+        shell: bash
+        env:
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+          ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+        run: |
+          test -n "$ARTIFACT_URL"
+          [[ "$ARTIFACT_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          {
+            printf '\nArtifact: %s\nZIP SHA-256: %s\n\n' "$ARTIFACT_URL" "$ARTIFACT_DIGEST"
+            cat "$RUNNER_TEMP/installer/build-receipt.txt"
+          } >> "$GITHUB_STEP_SUMMARY"
