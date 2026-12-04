@@ -36,11 +36,14 @@ jobs:
             "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})" "$builder_digest" "$builder_id" \
             > "$RUNNER_TEMP/installer/build-receipt.txt"
           printf 'apt_snapshot=%s\n' "$apt_snapshot" >> "$RUNNER_TEMP/installer/build-receipt.txt"
+          # The minimal Ubuntu builder has no CA bundle until APT installs it.
           docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" -v "$RUNNER_TEMP/installer:/out" \
+            -v /etc/ssl/certs/ca-certificates.crt:/tmp/runner-ca.crt:ro \
             -e PYTHONDONTWRITEBYTECODE=1 -e APT_SNAPSHOT="$apt_snapshot" "$builder_id" bash -euo pipefail -c '
               # Applies also to the offline Wi-Fi package download in build-iso.sh.
               printf "APT::Snapshot \"%s\";\n" "$APT_SNAPSHOT" > /etc/apt/apt.conf.d/50mynebula-snapshot
-              apt-get update -q
+              printf "Acquire::https::CaInfo \"/tmp/runner-ca.crt\";\n" > /etc/apt/apt.conf.d/51mynebula-ca
+              apt-get -o APT::Update::Error-Mode=any update -q
               apt-get indextargets --format "\$(URI)" > /out/apt-index-uris.txt
               test -s /out/apt-index-uris.txt
               if grep -vF "snapshot.ubuntu.com/ubuntu/$APT_SNAPSHOT/" /out/apt-index-uris.txt; then
