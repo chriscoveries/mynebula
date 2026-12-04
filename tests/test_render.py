@@ -285,6 +285,58 @@ class PrepareTests(unittest.TestCase):
                 self.media.prepare(Path("autoinstall.yaml"))
         write.assert_not_called()
 
+    def test_prepare_failure_holds_before_returning_to_subiquity(self):
+        with (
+            patch.object(sys, "argv", ["installer-media.py", "prepare"]),
+            patch.object(self.media, "prepare", side_effect=ValueError("refused")),
+            patch.object(self.media, "stop_before_install", side_effect=RuntimeError("held")) as hold,
+            patch.object(self.media, "write") as write,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "held"):
+                self.media.main()
+        hold.assert_called_once_with()
+        write.assert_not_called()
+
+    def test_stop_console_requires_explicit_poweroff_and_never_returns(self):
+        for reply, expected in (("\nPOWER OFF\n", True), ("poweroff\n", False), ("", False)):
+            with self.subTest(reply=reply):
+                console = StringIO()
+                with (
+                    patch.object(self.media, "install_console",
+                                 return_value=nullcontext((StringIO(reply), console))),
+                    patch.object(self.media, "run") as run,
+                    patch.object(self.media.time, "sleep", side_effect=RuntimeError("held")),
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "held"):
+                        self.media.stop_before_install()
+                self.assertIn("installation stopped", console.getvalue())
+                if expected:
+                    run.assert_called_once_with("systemctl", "poweroff")
+                else:
+                    run.assert_not_called()
+
+    def test_stop_without_local_console_remains_held(self):
+        with (
+            patch.object(self.media, "install_console", side_effect=OSError("no VT")),
+            patch.object(self.media, "run") as run,
+            patch.object(self.media.time, "sleep", side_effect=RuntimeError("held")),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "held"):
+                self.media.stop_before_install()
+        run.assert_not_called()
+
+    def test_failed_poweroff_keeps_stop_screen(self):
+        console = StringIO()
+        with (
+            patch.object(self.media, "install_console",
+                         return_value=nullcontext((StringIO("POWER OFF\n"), console))),
+            patch.object(self.media, "run", side_effect=subprocess.CalledProcessError(1, "systemctl")),
+            patch.object(self.media.time, "sleep", side_effect=RuntimeError("held")),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "held"):
+                self.media.stop_before_install()
+        self.assertIn("Power-off failed", console.getvalue())
+
     def test_missing_approved_serial_refuses(self):
         with self.assertRaisesRegex(
             ValueError, "requires an approved exact disk_serial"
