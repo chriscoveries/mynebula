@@ -50,9 +50,17 @@ if [[ "$1" == --universal ]]; then
   bash "$TMP/media/verify-installer-units.sh" "$unit_root"
   visudo -cf "$TMP/media/90-mynebula-admin"
   # Capture resolvable Wi-Fi dependencies even when the build VM has them.
-  apt-get -o Debug::NoLocking=true -o Dir::State::status=/dev/null \
-    -o "Dir::Cache::archives=$TMP/media/wifi-offline" \
-    --download-only --no-install-recommends -y install wpasupplicant
+  # A failed acquisition leaves verified archives in this private staging
+  # directory. Retry once against the same indexes, never install or relax
+  # authentication. Each ISO pass still resolves its own offline bundle.
+  wifi_download=(apt-get -o Debug::NoLocking=true -o Dir::State::status=/dev/null
+    -o "Dir::Cache::archives=$TMP/media/wifi-offline"
+    --download-only --no-install-recommends -y install wpasupplicant)
+  if ! "${wifi_download[@]}"; then
+    echo 'Offline Wi-Fi acquisition failed; retrying once with the same indexes' >&2
+    sleep 30
+    "${wifi_download[@]}"
+  fi
   shopt -s nullglob
   wifi_packages=("$TMP/media/wifi-offline"/wpasupplicant_*.deb)
   [[ ${#wifi_packages[@]} -eq 1 ]]
