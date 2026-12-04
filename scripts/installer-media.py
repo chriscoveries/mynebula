@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import time
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile, mkdtemp
@@ -126,9 +127,18 @@ def read_seed(path):
         "tailscale_auth_key",
         "disk_serial",
         "wifi",
+        "discovery_only",
     }:
         raise ValueError("unknown private.json fields")
     public_key(value.get("admin_public_key"))
+    discovery = value.get("discovery_only", False)
+    if type(discovery) is not bool:
+        raise ValueError("discovery_only must be a boolean")
+    if discovery:
+        # Discovery media cannot also carry installation authority or credentials.
+        if set(value) != {"admin_public_key", "discovery_only"}:
+            raise ValueError("discovery_only permits only the administrator public key")
+        return value, hashlib.sha256(raw).hexdigest()
     public_key(value.get("frontend_oneadmin_public_key"))
     serial = value.get("disk_serial")
     if serial is not None and (
@@ -287,6 +297,40 @@ def volume_id(device):
     return volume
 
 
+def live_discovery(public, wired):
+    """Configure the existing live SSH server, then hold Subiquity before storage."""
+    if not wired:
+        raise ValueError("live discovery requires a detected wired interface")
+    run("id", "-u", "ubuntu")
+    # The key is public and must be readable by the unprivileged sshd auth check.
+    key = Path("/run/mynebula-live-authorized-keys")
+    candidate = Path("/run/mynebula-live-sshd.conf")
+    config = (
+        "UsePAM yes\n"
+        "AllowUsers ubuntu\n"
+        "PermitRootLogin no\n"
+        "PubkeyAuthentication yes\n"
+        "AuthenticationMethods publickey\n"
+        "PasswordAuthentication no\n"
+        "KbdInteractiveAuthentication no\n"
+        "DisableForwarding yes\n"
+        "AuthorizedKeysFile " + str(key) + "\n"
+    )
+    write(key, public + "\n", mode=0o644)
+    write(candidate, config)
+    # Standalone config avoids include ordering and existing Match overrides.
+    run("/usr/sbin/sshd", "-t", "-f", str(candidate))
+    write(Path("/etc/ssh/sshd_config"), config)
+    run("systemctl", "restart", "ssh.service")
+    run("systemctl", "is-active", "--quiet", "ssh.service")
+    print("MyNebula live LAN discovery: SSH key-only as ubuntu; installation held.",
+          flush=True)
+    # No resume file or remote trigger: a new explicitly approved seed and
+    # fresh boot are required. If this function exits, prepare still refuses.
+    while True:
+        time.sleep(3600)
+
+
 def prepare(path):
     device = secret_device()
     with mounted(device) as root:
@@ -294,6 +338,9 @@ def prepare(path):
             raise ValueError("this private volume has already armed an installation")
         seed, value_sha = read_seed(root / CONFIG)
     wired, wireless = network_devices()
+    if seed.get("discovery_only"):
+        live_discovery(seed["admin_public_key"], wired)
+        raise ValueError("live discovery cannot resume installation")
     if seed.get("wifi") is not None and not wireless:
         raise ValueError("Wi-Fi configured without a detected wireless device")
     rows = json.loads(
@@ -338,6 +385,8 @@ def stage():
     device = secret_device()
     with mounted(device) as root:
         seed, value_sha = read_seed(root / CONFIG)
+    if seed.get("discovery_only"):
+        raise ValueError("discovery-only media cannot provision an installed node")
     auth = seed.get("tailscale_auth_key")
     wifi = seed.get("wifi")
     if wifi is not None:
