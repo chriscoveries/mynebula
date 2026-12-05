@@ -47,6 +47,34 @@ class TestRunnerVMHandoff(unittest.TestCase):
         with self.assertRaises(ValueError):
             project(data)
 
+    def test_refuses_conflicting_previous_history(self):
+        for changes in ({"OID": "9"}, {"ETIME": "0"}, {"ETIME": True}):
+            with self.subTest(changes=changes):
+                data = fixture()
+                current = data["VM"]["HISTORY_RECORDS"]["HISTORY"]
+                previous = dict(current, HID="4", HOSTNAME="old-host", ETIME="123")
+                previous.update(changes)
+                data["VM"]["HISTORY_RECORDS"]["HISTORY"] = [
+                    previous, dict(current, SEQ="1")]
+                with self.assertRaises(ValueError):
+                    project(data)
+
+    def test_query_timeout_discards_even_valid_partial_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fake = pathlib.Path(directory) / "onevm"
+            fake.write_text("#!" + sys.executable + "\nimport sys, time\n"
+                            "print(" + repr(json.dumps(fixture())) + ", flush=True)\n"
+                            "print('fixture-sensitive', file=sys.stderr, flush=True)\n"
+                            "time.sleep(30)\n")
+            fake.chmod(0o700)
+            run = subprocess.run([sys.executable, str(SCRIPT), *ARGS,
+                                  "--query", "--timeout", "1"],
+                                 env={**os.environ, "PATH": directory},
+                                 text=True, capture_output=True, timeout=10)
+            self.assertEqual(run.returncode, 1)
+            self.assertEqual(run.stdout, "")
+            self.assertNotIn("fixture-sensitive", run.stderr)
+
     def test_refuses_wrong_vm_or_nonrunning_state(self):
         for key, value in (("ID", "9"), ("NAME", "wrong"), ("STATE", "4"),
                            ("LCM_STATE", "4"), ("ID", True)):
