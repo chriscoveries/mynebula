@@ -4,7 +4,7 @@ set -Eeuo pipefail
 [[ "$GITHUB_ACTIONS" == true && "$RUNNER_ENVIRONMENT" == github-hosted ]]
 [[ ( $# == 1 || $# == 2 ) && -f "$1" && ! -L "$1" ]]
 firmware=${2:-bios}
-[[ "$firmware" == bios || "$firmware" == uefi ]]
+[[ "$firmware" == bios || "$firmware" == uefi || "$firmware" == uefi-secure ]]
 iso=$(realpath -e "$1")
 umask 077
 work=$(mktemp -d "$RUNNER_TEMP/discovery-vm.XXXXXX")
@@ -111,17 +111,26 @@ if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
 fi
 [[ -r /dev/kvm && -w /dev/kvm ]]
 firmware_args=()
-if [[ "$firmware" == uefi ]]; then
+machine=q35,accel=kvm
+if [[ "$firmware" != bios ]]; then
   # Ubuntu OVMF 4 MiB layout; immutable firmware, fresh guest-local NVRAM.
   code=/usr/share/OVMF/OVMF_CODE_4M.fd
   vars=/usr/share/OVMF/OVMF_VARS_4M.fd
+  if [[ "$firmware" == uefi-secure ]]; then
+    # The enrolled-key template enables signature verification at reset.
+    # SMM and secure pflash protect guest firmware variable writes.
+    code=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd
+    vars=/usr/share/OVMF/OVMF_VARS_4M.ms.fd
+    machine=q35,accel=kvm,smm=on
+    firmware_args=(-global driver=cfi.pflash01,property=secure,value=on)
+  fi
   [[ -r "$code" && -r "$vars" ]]
   cp "$vars" OVMF_VARS.fd
   chmod u+w OVMF_VARS.fd
-  firmware_args=(-drive "if=pflash,format=raw,unit=0,readonly=on,file=$code"
+  firmware_args+=(-drive "if=pflash,format=raw,unit=0,readonly=on,file=$code"
     -drive "if=pflash,format=raw,unit=1,file=OVMF_VARS.fd")
 fi
-qemu-system-x86_64 "${firmware_args[@]}" -machine q35,accel=kvm -cpu host -m 5120 -smp 2 \
+qemu-system-x86_64 "${firmware_args[@]}" -machine "$machine" -cpu host -m 5120 -smp 2 \
   -display none -serial file:serial.log -monitor none -qmp unix:qmp.sock,server=on,wait=off -no-reboot \
   -device qemu-xhci -drive if=none,id=usb,format=raw,file=boot.img,readonly=on \
   -device usb-storage,drive=usb,bootindex=1 \
@@ -144,10 +153,16 @@ probe='sudo -n test -f /run/mynebula-live-sshd.conf &&
   nic1=$(ip -4 -o addr show scope global | grep -F "10.0.2.15/" | cut -d " " -f 2) &&
   nic2=$(ip -4 -o addr show scope global | grep -F "10.0.3.15/" | cut -d " " -f 2) &&
   test -n "$nic1" && test -n "$nic2" && test "$nic1" != "$nic2"'
-if [[ "$firmware" == uefi ]]; then
+if [[ "$firmware" != bios ]]; then
   probe+=' && test -d /sys/firmware/efi'
 else
   probe+=' && test ! -d /sys/firmware/efi'
+fi
+if [[ "$firmware" == uefi-secure ]]; then
+  # efivarfs stores four attribute bytes followed by the UEFI variable data.
+  # Require active signature verification and authenticated policy updates.
+  probe+=' && test "$(sudo -n od -An -tu1 -j4 -N1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c | tr -d "[:space:]")" = 1 &&
+    test "$(sudo -n od -An -tu1 -j4 -N1 /sys/firmware/efi/efivars/SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c | tr -d "[:space:]")" = 0'
 fi
 probe_primary="$probe"' && set -- $SSH_CONNECTION && test "$3" = 10.0.2.15'
 probe_secondary="$probe"' && set -- $SSH_CONNECTION && test "$3" = 10.0.3.15'
@@ -225,6 +240,9 @@ exercise_link() {
 }
 exercise_link lan 52:54:00:12:34:01 22223 10.0.3.15 22222 "$probe_primary"
 exercise_link lan2 52:54:00:12:34:02 22222 10.0.2.15 22223 "$probe_secondary"
+if [[ "$firmware" == uefi-secure ]]; then
+  printf 'Disposable UEFI: SecureBoot=1 and SetupMode=0 verified over authenticated SSH PASS.\n'
+fi
 qmp disk-proof
 stop_vm
 for disk in target spare; do

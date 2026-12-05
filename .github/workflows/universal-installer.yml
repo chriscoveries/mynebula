@@ -94,6 +94,13 @@ jobs:
           bash scripts/test-discovery-vm.sh "$RUNNER_TEMP/installer/nebula-universal-AUTO-WIPES.iso" uefi
           cd "$RUNNER_TEMP/installer"
           sha256sum --check --strict installer.sha256
+      - name: Boot disposable discovery VM (UEFI Secure Boot enabled)
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          bash scripts/test-discovery-vm.sh "$RUNNER_TEMP/installer/nebula-universal-AUTO-WIPES.iso" uefi-secure
+          cd "$RUNNER_TEMP/installer"
+          sha256sum --check --strict installer.sha256
       - name: Preserve failed discovery VM screen
         if: failure() && github.event_name == 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
