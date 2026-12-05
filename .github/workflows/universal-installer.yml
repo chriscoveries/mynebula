@@ -3,6 +3,9 @@ name: Universal 26.04 installer
 on:
   push:
     branches: [sol/universal-26.04-node]
+  # Stacked discovery PRs target the explicit-disk branch, not main.
+  pull_request:
+    branches: [fix/explicit-install-disk]
   workflow_dispatch:
 
 permissions:
@@ -10,12 +13,23 @@ permissions:
 
 jobs:
   build:
+    # Do not publish experimental builds from unrelated/fork PRs.
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'p0/live-lan-discovery')
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Pin the reviewed PR head rather than GitHub's synthetic merge ref.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Record exact source for VM qualification
+        env:
+          EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
+          mkdir -p "$RUNNER_TEMP/installer"
+          printf '%s\n' "$EXPECTED_SOURCE" > "$RUNNER_TEMP/installer/source-commit.txt"
       - name: Test, verify the Ubuntu source and build
         shell: bash
         run: |
@@ -39,16 +53,26 @@ jobs:
                 END {if (found != 1) exit 1}'"'"' SHA256SUMS | sha256sum --check --strict
               bash /src/scripts/build-iso.sh --universal "$image" \
                 nebula-universal-AUTO-WIPES.iso --yes-i-understand-disks-will-be-erased
+              # Inspect the actual ISO, not just the staging tree or source fixture.
+              xorriso -osirrox on -indev nebula-universal-AUTO-WIPES.iso \
+                -extract /mynebula/installer-media.py /out/embedded-installer-media.py
+              test "$(sha256sum embedded-installer-media.py | cut -d" " -f1)" = \
+                "$(sha256sum /src/scripts/installer-media.py | cut -d" " -f1)"
+              rm embedded-installer-media.py
               sha256sum nebula-universal-AUTO-WIPES.iso > installer.sha256
               chmod a+r nebula-universal-AUTO-WIPES.iso installer.sha256
             '
-          cat "$RUNNER_TEMP/installer/installer.sha256" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            echo 'EXPERIMENTAL VM ONLY: not the #9 locally confirmed installer; can erase an approved disk.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          cat "$RUNNER_TEMP/installer/source-commit.txt" "$RUNNER_TEMP/installer/installer.sha256" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: mynebula-26.04-amd64-installer
+          name: ${{ github.event_name == 'pull_request' && 'mynebula-26.04-discovery-VM-ONLY-AUTO-WIPES' || 'mynebula-26.04-amd64-installer' }}
           path: |
             ${{ runner.temp }}/installer/nebula-universal-AUTO-WIPES.iso
             ${{ runner.temp }}/installer/installer.sha256
+            ${{ runner.temp }}/installer/source-commit.txt
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
