@@ -98,7 +98,7 @@ for disk in target spare; do
   printf 'mynebula disposable %s sentinel\n' "$disk" | dd of="$disk.baseline" bs=512 seek=2048 conv=notrunc status=none
   qemu-img convert -f raw -O qcow2 "$disk.baseline" "$disk.qcow2"
 done
-# Explicit isolated SLIRP DHCP; only a localhost SSH forward, no guest Internet.
+# Two separate isolated SLIRP DHCP networks; localhost SSH forwards only, no guest Internet.
 # Hosted runner only: grant this user access without running QEMU as root
 # or making KVM world-writable. Fail explicitly rather than silently use TCG.
 [[ -c /dev/kvm ]] || { echo 'Hosted runner has no KVM device' >&2; exit 1; }
@@ -127,26 +127,33 @@ qemu-system-x86_64 "${firmware_args[@]}" -machine q35,accel=kvm -cpu host -m 512
   -drive if=none,id=spare,format=qcow2,file=spare.qcow2,discard=unmap,stats-account-invalid=on,stats-account-failed=on \
   -device virtio-blk-pci,drive=spare,serial=UNAPPROVED_456 \
   -netdev user,id=lan,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:22222-:22 \
-  -device virtio-net-pci,netdev=lan >qemu.log 2>&1 &
+  -device virtio-net-pci,netdev=lan,mac=52:54:00:12:34:01 \
+  -netdev user,id=lan2,net=10.0.3.0/24,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:22223-10.0.3.15:22 \
+  -device e1000e,netdev=lan2,mac=52:54:00:12:34:02 >qemu.log 2>&1 &
 pid=$!
-ssh_opts=(-F /dev/null -p 22222 -o ConnectTimeout=5 -o ConnectionAttempts=1
+ssh_opts=(-F /dev/null -o ConnectTimeout=5 -o ConnectionAttempts=1
   -o UserKnownHostsFile="$work/known_hosts" -o GlobalKnownHostsFile=/dev/null
   -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes -o BatchMode=yes)
 # TOFU is limited to this disposable localhost guest; not a production trust proof.
 probe='sudo -n test -f /run/mynebula-live-sshd.conf &&
   systemctl is-active --quiet ssh.service &&
   sudo -n test ! -e /run/mynebula-install.json &&
-  ip -4 -o addr show scope global | grep -F "10.0.2.15/"'
+  nic1=$(ip -4 -o addr show scope global | grep -F "10.0.2.15/" | cut -d " " -f 2) &&
+  nic2=$(ip -4 -o addr show scope global | grep -F "10.0.3.15/" | cut -d " " -f 2) &&
+  test -n "$nic1" && test -n "$nic2" && test "$nic1" != "$nic2"'
 if [[ "$firmware" == uefi ]]; then
   probe+=' && test -d /sys/firmware/efi'
 else
   probe+=' && test ! -d /sys/firmware/efi'
 fi
+probe_primary="$probe"' && set -- $SSH_CONNECTION && test "$3" = 10.0.2.15'
+probe_secondary="$probe"' && set -- $SSH_CONNECTION && test "$3" = 10.0.3.15'
 ready=false
 deadline=$((SECONDS + 1200))
 while (( SECONDS < deadline )); do
   if ! kill -0 "$pid" 2>/dev/null; then break; fi
-  if timeout 15 ssh "${ssh_opts[@]}" -i admin ubuntu@127.0.0.1 "$probe" >probe.log 2>&1; then
+  if timeout 15 ssh "${ssh_opts[@]}" -p 22222 -i admin ubuntu@127.0.0.1 "$probe_primary" >probe.log 2>&1 &&
+     timeout 15 ssh "${ssh_opts[@]}" -p 22223 -i admin ubuntu@127.0.0.1 "$probe_secondary" >>probe.log 2>&1; then
     ready=true
     break
   fi
@@ -171,14 +178,17 @@ deny() {
   fi
   grep -F 'Permission denied (publickey)' denial.log
 }
-deny -i wrong ubuntu@127.0.0.1
-deny -i admin root@127.0.0.1
-deny -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive ubuntu@127.0.0.1
-# Positive control after negative cases; verify hold remains active.
-timeout 15 ssh "${ssh_opts[@]}" -i admin ubuntu@127.0.0.1 "$probe"
+for port in 22222 22223; do
+  deny -p "$port" -i wrong ubuntu@127.0.0.1
+  deny -p "$port" -i admin root@127.0.0.1
+  deny -p "$port" -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive ubuntu@127.0.0.1
+done
+# Positive controls after negative cases; verify hold remains active on both links.
+timeout 15 ssh "${ssh_opts[@]}" -p 22222 -i admin ubuntu@127.0.0.1 "$probe_primary"
+timeout 15 ssh "${ssh_opts[@]}" -p 22223 -i admin ubuntu@127.0.0.1 "$probe_secondary"
 qmp disk-proof
 stop_vm
 for disk in target spare; do
   qemu-img compare -f raw -F qcow2 "$disk.baseline" "$disk.qcow2"
 done
-printf 'Disposable %s virtual-USB discovery: DHCP, key login, auth rejection, and equal final disk sectors PASS.\n' "$firmware"
+printf 'Disposable %s virtual-USB discovery: dual Ethernet DHCP, key login and auth rejection on both links, and equal final disk sectors PASS.\n' "$firmware"
