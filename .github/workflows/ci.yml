@@ -36,4 +36,7 @@ jobs:
               apt-get update -q &&
               apt-get install -y --no-install-recommends openssh-server systemd sudo python3 python3-yaml &&
               dpkg-query -W openssh-server openssh-client systemd passwd sudo &&
+              # The base OCI image may already ship ubuntu; reproduce the live ISO cold start.
+              # Account reset is confined to this throwaway container, with /src read-only.
+              if id -u ubuntu >/dev/null 2>&1; then userdel ubuntu; fi &&
               cd /src && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p test_render.py -k test_native_live_ssh_authentication -v'
