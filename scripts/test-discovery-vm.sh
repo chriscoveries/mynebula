@@ -48,6 +48,12 @@ with socket.socket(socket.AF_UNIX) as sock:
             print("QMP KVM:", execute("query-kvm"))
             output = Path(os.environ["RUNNER_TEMP"]) / "discovery-screen.ppm"
             execute("screendump", filename=str(output))
+        elif sys.argv[1] == "start-single-link":
+            # -S keeps the guest CPUs stopped until the cable state is set.
+            if execute("query-status")["running"]:
+                raise RuntimeError("guest started before initial cable state was set")
+            execute("set_link", name="lan2", up=False)
+            execute("cont")
         elif sys.argv[1] in ("lan-down", "lan-up", "lan2-down", "lan2-up"):
             name, state = sys.argv[1].rsplit("-", 1)
             execute("set_link", name=name, up=(state == "up"))
@@ -131,7 +137,7 @@ if [[ "$firmware" != bios ]]; then
     -drive "if=pflash,format=raw,unit=1,file=OVMF_VARS.fd")
 fi
 qemu-system-x86_64 "${firmware_args[@]}" -machine "$machine" -cpu host -m 5120 -smp 2 \
-  -display none -serial file:serial.log -monitor none -qmp unix:qmp.sock,server=on,wait=off -no-reboot \
+  -S -display none -serial file:serial.log -monitor none -qmp unix:qmp.sock,server=on,wait=off -no-reboot \
   -device qemu-xhci -drive if=none,id=usb,format=raw,file=boot.img,readonly=on \
   -device usb-storage,drive=usb,bootindex=1 \
   -drive if=none,id=target,format=qcow2,file=target.qcow2,discard=unmap,stats-account-invalid=on,stats-account-failed=on \
@@ -143,6 +149,14 @@ qemu-system-x86_64 "${firmware_args[@]}" -machine "$machine" -cpu host -m 5120 -
   -netdev user,id=lan2,net=10.0.3.0/24,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:22223-10.0.3.15:22 \
   -device e1000e,netdev=lan2,mac=52:54:00:12:34:02 >qemu.log 2>&1 &
 pid=$!
+# Start with only one connected Ethernet port, before firmware or guest code runs.
+qmp_deadline=$((SECONDS + 30))
+while [[ ! -S qmp.sock ]] && (( SECONDS < qmp_deadline )); do
+  kill -0 "$pid"
+  sleep 1
+done
+[[ -S qmp.sock ]]
+qmp start-single-link
 ssh_opts=(-F /dev/null -o ConnectTimeout=5 -o ConnectionAttempts=1
   -o UserKnownHostsFile="$work/known_hosts" -o GlobalKnownHostsFile=/dev/null
   -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes -o BatchMode=yes)
@@ -166,10 +180,34 @@ if [[ "$firmware" == uefi-secure ]]; then
 fi
 probe_primary="$probe"' && set -- $SSH_CONNECTION && test "$3" = 10.0.2.15'
 probe_secondary="$probe"' && set -- $SSH_CONNECTION && test "$3" = 10.0.3.15'
+# One cable must suffice from a cold boot, with the other NIC present but unplugged.
+# Check actual guest carrier and the absence of an IPv4 lease before reconnecting it.
+initial_probe='sudo -n test -f /run/mynebula-live-sshd.conf &&
+  systemctl is-active --quiet ssh.service &&
+  sudo -n test ! -e /run/mynebula-install.json &&
+  set -- $SSH_CONNECTION && test "$3" = 10.0.2.15 &&
+  for path in /sys/class/net/*; do
+    if test "$(cat "$path/address")" = 52:54:00:12:34:02; then
+      test "$(cat "$path/carrier")" = 0 &&
+      test -z "$(ip -4 -o addr show dev "$(basename "$path")" scope global)"
+      exit $?
+    fi
+  done; exit 1'
+single_ready=false
 ready=false
 deadline=$((SECONDS + 1200))
 while (( SECONDS < deadline )); do
   if ! kill -0 "$pid" 2>/dev/null; then break; fi
+  if [[ "$single_ready" != true ]]; then
+    if timeout 15 ssh "${ssh_opts[@]}" -p 22222 -i admin ubuntu@127.0.0.1 "$initial_probe" >probe.log 2>&1; then
+      printf 'Disposable %s cold boot: one connected NIC, held installation and key SSH PASS.\n' "$firmware"
+      qmp lan2-up
+      single_ready=true
+    else
+      sleep 5
+      continue
+    fi
+  fi
   if timeout 15 ssh "${ssh_opts[@]}" -p 22222 -i admin ubuntu@127.0.0.1 "$probe_primary" >probe.log 2>&1 &&
      timeout 15 ssh "${ssh_opts[@]}" -p 22223 -i admin ubuntu@127.0.0.1 "$probe_secondary" >>probe.log 2>&1; then
     ready=true
@@ -185,7 +223,7 @@ if [[ "$ready" != true ]]; then
   if [[ -S qmp.sock ]]; then
     qmp diagnostic || echo 'QMP diagnostic unavailable' >&2
   fi
-  echo "$firmware discovery did not reach authenticated DHCP readiness" >&2
+  echo "$firmware discovery did not reach authenticated single- and dual-link DHCP readiness (single_ready=$single_ready)" >&2
   exit 1
 fi
 # Require explicit auth rejection, not a timeout or transport failure.
