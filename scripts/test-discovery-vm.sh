@@ -43,8 +43,16 @@ for disk in target spare; do
   qemu-img convert -f raw -O qcow2 "$disk.baseline" "$disk.qcow2"
 done
 # Explicit isolated SLIRP DHCP; only a localhost SSH forward, no guest Internet.
-qemu-system-x86_64 -machine q35,accel=kvm:tcg -m 5120 -smp 2 \
-  -display none -serial file:serial.log -monitor none -no-reboot \
+# Hosted runner only: grant this user access without running QEMU as root
+# or making KVM world-writable. Fail explicitly rather than silently use TCG.
+[[ -c /dev/kvm ]] || { echo 'Hosted runner has no KVM device' >&2; exit 1; }
+if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+  command -v setfacl >/dev/null || sudo apt-get install -y -q --no-install-recommends acl
+  sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+fi
+[[ -r /dev/kvm && -w /dev/kvm ]]
+qemu-system-x86_64 -machine q35,accel=kvm -cpu host -m 5120 -smp 2 \
+  -display none -serial file:serial.log -monitor none -qmp unix:qmp.sock,server=on,wait=off -no-reboot \
   -device qemu-xhci -drive if=none,id=usb,format=raw,file=boot.img,readonly=on \
   -device usb-storage,drive=usb,bootindex=1 \
   -drive if=none,id=target,format=qcow2,file=target.qcow2 \
@@ -75,6 +83,40 @@ done
 if [[ "$ready" != true ]]; then
   cat qemu.log probe.log 2>/dev/null || true
   tail -n 100 serial.log 2>/dev/null || true
+  # The stock ISO uses VGA; a serial log can be empty even when the guest
+  # has reached the installer. Capture its display without sending input.
+  if [[ -S qmp.sock ]]; then
+    timeout 10 python3 - <<'PY' || echo 'QMP diagnostic unavailable' >&2
+import json
+import os
+import socket
+from pathlib import Path
+
+with socket.socket(socket.AF_UNIX) as sock:
+    sock.settimeout(5)
+    sock.connect("qmp.sock")
+    with sock.makefile("rwb") as stream:
+        greeting = json.loads(stream.readline())
+        assert "QMP" in greeting
+
+        def execute(command, **arguments):
+            stream.write(json.dumps({"execute": command, "arguments": arguments}).encode() + b"\n")
+            stream.flush()
+            while True:
+                response = json.loads(stream.readline())
+                if "event" in response:
+                    continue
+                if "error" in response:
+                    raise RuntimeError(response["error"])
+                return response["return"]
+
+        execute("qmp_capabilities")
+        print("QMP status:", execute("query-status"))
+        print("QMP KVM:", execute("query-kvm"))
+        output = Path(os.environ["RUNNER_TEMP"]) / "discovery-screen.ppm"
+        execute("screendump", filename=str(output))
+PY
+  fi
   echo 'Discovery did not reach authenticated DHCP readiness' >&2
   exit 1
 fi
