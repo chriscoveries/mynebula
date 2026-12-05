@@ -19,6 +19,21 @@
 
 Phase 1 is host OS and KVM, independent from the control plane. Phase 2 is OpenNebula host package compatibility and frontend enrolment. Phase 3 adds VM networks and shared/local datastores.
 
+## Working-group workspace layer (proposed)
+
+[Eagle](https://github.com/chriscoveriesorg/eagle) defines matter and working-group requirements, isolation, residency and retention. [Hostops](https://github.com/chriscoveriesorg/hostops) supplies privileged host operations, including quotas, approved runtime replacement, backup and reclamation. MyNebula supplies the fleet substrate; Campaign Manager and CCCC retain their respective matter-lifecycle and agent-coordination responsibilities.
+
+Evaluate [Coder](https://github.com/coder/coder) with [Incus/LXC](https://github.com/lxc/incus) using the upstream [Incus template](https://github.com/coder/coder/blob/main/examples/templates/incus/main.tf). One shared Coder service and a workspace agent per container are the candidate deployment, not a second scheduler for CCCC. Keep this optional and independent of the bare-metal installer and OpenNebula enrollment.
+
+Qualification on disposable infrastructure:
+
+- Build and replace a pinned workspace image with separately retained matter state, a tested rollback, and no duplicate evidence storage.
+- Measure idle and busy CPU/RAM/disk, image sharing, container start and stop latency, and actual space recovered after repeated upgrades.
+- Prove active background CCCC work cannot be stopped or deleted by idle detection; coordinate lifecycle authority with Campaign Manager.
+- Check unprivileged container isolation, credentials, networking, retention, image/version pins, and recovery. Review Coder's edition/license requirements before adoption.
+
+See [Eagle hosting](https://github.com/chriscoveriesorg/eagle/blob/main/docs/dependencies/hosting.md). This candidate authorises research and a disposable proof, not dependency installation on the fleet or production deployment.
+
 ## Current requirements
 
 - Linux kernel 7.3 features on Ubuntu 26.10 (interim release, security support ends July 2027).
