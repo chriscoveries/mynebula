@@ -247,16 +247,22 @@ class RenderTests(unittest.TestCase):
                 media.live_wired_dhcp([])
             write.assert_not_called()
             run.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "unsupported wired"):
+                media.live_wired_dhcp(["en*"])
+            write.assert_not_called()
+            run.assert_not_called()
             media.live_wired_dhcp(["eno1", "enp2s0"])
             path, raw = write.call_args.args
             self.assertEqual(path, Path("/run/netplan/99-mynebula-live.yaml"))
             config = json.loads(raw)["network"]
             self.assertEqual(config["version"], 2)
             self.assertEqual(config["ethernets"], {
-                "eno1": {"dhcp4": True, "optional": True,
-                         "dhcp4-overrides": {"route-metric": 100}, "renderer": "networkd"},
-                "enp2s0": {"dhcp4": True, "optional": True,
-                           "dhcp4-overrides": {"route-metric": 101}, "renderer": "networkd"},
+                "00-mynebula-eno1": {"dhcp4": True, "optional": True,
+                                     "dhcp4-overrides": {"route-metric": 100},
+                                     "renderer": "networkd", "match": {"name": "eno1"}},
+                "00-mynebula-enp2s0": {"dhcp4": True, "optional": True,
+                                       "dhcp4-overrides": {"route-metric": 101},
+                                       "renderer": "networkd", "match": {"name": "enp2s0"}},
             })
             run.assert_called_once_with("netplan", "apply")
 
@@ -280,9 +286,12 @@ class RenderTests(unittest.TestCase):
                 if fallback:
                     real_write(root / "etc/netplan/50-cloud-init.yaml", json.dumps({
                         "network": {"version": 2, "ethernets": {
-                            "eno1": {"dhcp4": True,
+                            "eno1": {"dhcp4": True, "optional": True,
                                      "match": {"macaddress": "02:00:00:00:00:01"},
-                                     "set-name": "eno1"}
+                                     "set-name": "eno1"},
+                            "fallback-ethernet": {"dhcp4": True, "optional": True,
+                                                  "match": {"name": "eth0"},
+                                                  "dhcp4-overrides": {"route-metric": 900}}
                         }}
                     }) + "\n")
                 with patch.object(media, "write", side_effect=lambda path, data:
@@ -295,14 +304,24 @@ class RenderTests(unittest.TestCase):
                                check=True, timeout=30)
                 output = root / "run/systemd/network"
                 files = {path.name: path.read_text() for path in output.glob("*.network")}
-                self.assertEqual(set(files), {"10-netplan-eth0.network",
-                                              "10-netplan-eno1.network"})
+                expected = {"10-netplan-00-mynebula-eth0.network",
+                            "10-netplan-00-mynebula-eno1.network"}
+                if fallback:
+                    expected |= {"10-netplan-eno1.network", "10-netplan-fallback-ethernet.network"}
+                self.assertEqual(set(files), expected)
                 for name, metric in (("eth0", 100), ("eno1", 101)):
-                    rendered = files[f"10-netplan-{name}.network"]
+                    rendered = files[f"10-netplan-00-mynebula-{name}.network"]
+                    self.assertIn(f"Name={name}\n", rendered)
                     self.assertIn("DHCP=ipv4\n", rendered)
                     self.assertIn(f"RouteMetric={metric}\n", rendered)
+                    self.assertNotIn("02:00:00:00:00:01", rendered)
                 if fallback:
                     self.assertIn("02:00:00:00:00:01", files["10-netplan-eno1.network"])
+                    self.assertIn("RouteMetric=900\n", files["10-netplan-fallback-ethernet.network"])
+                    self.assertLess("10-netplan-00-mynebula-eth0.network",
+                                    "10-netplan-fallback-ethernet.network")
+                    self.assertLess("10-netplan-00-mynebula-eno1.network",
+                                    "10-netplan-eno1.network")
 
                 # In 1.2, optional links are excluded from the generated
                 # wait-online unit; RequiredForOnline=no is no longer emitted.
@@ -311,7 +330,7 @@ class RenderTests(unittest.TestCase):
                     if required:
                         fragment = root / "run/netplan/99-mynebula-live.yaml"
                         config = json.loads(fragment.read_text())
-                        config["network"]["ethernets"]["eth0"]["optional"] = False
+                        config["network"]["ethernets"]["00-mynebula-eth0"]["optional"] = False
                         real_write(fragment, json.dumps(config) + "\n")
                     dirs = [root / f"generated-{required}" / phase
                             for phase in ("normal", "early", "late")]
