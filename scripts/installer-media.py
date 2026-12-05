@@ -297,10 +297,21 @@ def volume_id(device):
     return volume
 
 
-def live_discovery(public, wired):
-    """Configure the existing live SSH server, then hold Subiquity before storage."""
+def live_wired_dhcp(wired):
+    """Configure DHCP in the live runtime only, before exposing SSH."""
     if not wired:
         raise ValueError("live discovery requires a detected wired interface")
+    config = {"network": {"version": 2, "ethernets": {
+        name: dhcp(100 + offset) | {"renderer": "networkd"}
+        for offset, name in enumerate(wired)
+    }}}
+    write(Path("/run/netplan/99-mynebula-live.yaml"), json.dumps(config) + "\n")
+    run("netplan", "apply")
+
+
+def live_discovery(public, wired):
+    """Configure the existing live SSH server, then hold Subiquity before storage."""
+    live_wired_dhcp(wired)
     run("id", "-u", "ubuntu")
     # The key is public and must be readable by the unprivileged sshd auth check.
     key = Path("/run/mynebula-live-authorized-keys")
@@ -323,7 +334,13 @@ def live_discovery(public, wired):
     write(Path("/etc/ssh/sshd_config"), config)
     run("systemctl", "restart", "ssh.service")
     run("systemctl", "is-active", "--quiet", "ssh.service")
-    print("MyNebula live LAN discovery: SSH key-only as ubuntu; installation held.",
+    print("MyNebula live LAN discovery: SSH configured; waiting for wired IPv4.",
+          flush=True)
+    # Wait for any selected physical link, not for every unplugged port.
+    # No timeout: the installer stays held even if DHCP never arrives.
+    run("/usr/lib/systemd/systemd-networkd-wait-online", "--any", "--ipv4",
+        "--timeout=0", *(f"--interface={name}:routable" for name in wired))
+    print("MyNebula live LAN discovery: wired IPv4 online; SSH key-only as ubuntu; installation held.",
           flush=True)
     # No resume file or remote trigger: a new explicitly approved seed and
     # fresh boot are required. If this function exits, prepare still refuses.

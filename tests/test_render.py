@@ -239,6 +239,36 @@ class RenderTests(unittest.TestCase):
                     media.stage()
                 write.assert_not_called()
 
+    def test_live_wired_dhcp_is_runtime_only_and_covers_all_detected_ports(self):
+        media = load_media()
+        with patch.object(media, "write") as write, patch.object(media, "run") as run:
+            with self.assertRaises(ValueError):
+                media.live_wired_dhcp([])
+            write.assert_not_called()
+            run.assert_not_called()
+            media.live_wired_dhcp(["eno1", "enp2s0"])
+            path, raw = write.call_args.args
+            self.assertEqual(path, Path("/run/netplan/99-mynebula-live.yaml"))
+            config = json.loads(raw)["network"]
+            self.assertEqual(config["version"], 2)
+            self.assertEqual(config["ethernets"], {
+                "eno1": {"dhcp4": True, "optional": True,
+                         "dhcp4-overrides": {"route-metric": 100}, "renderer": "networkd"},
+                "enp2s0": {"dhcp4": True, "optional": True,
+                           "dhcp4-overrides": {"route-metric": 101}, "renderer": "networkd"},
+            })
+            run.assert_called_once_with("netplan", "apply")
+
+    def test_live_discovery_network_failure_precedes_ssh(self):
+        media = load_media()
+        with patch.object(media, "live_wired_dhcp", side_effect=subprocess.CalledProcessError(
+            1, "netplan"
+        )), patch.object(media, "run") as run, patch.object(media, "write") as write:
+            with self.assertRaises(subprocess.CalledProcessError):
+                media.live_discovery(PUBLIC_KEY, ["eno1"])
+            run.assert_not_called()
+            write.assert_not_called()
+
     def test_live_discovery_validates_key_only_sshd_before_restart(self):
         media = load_media()
         with patch.object(media, "write") as write, patch.object(
@@ -248,8 +278,10 @@ class RenderTests(unittest.TestCase):
                 media.live_discovery(PUBLIC_KEY, [])
             run.assert_not_called()
             write.assert_not_called()
-            with self.assertRaises(InterruptedError):
-                media.live_discovery(PUBLIC_KEY, ["eth0"])
+            with patch.object(media, "live_wired_dhcp") as dhcp:
+                with self.assertRaises(InterruptedError):
+                    media.live_discovery(PUBLIC_KEY, ["eth0", "eth1"])
+                dhcp.assert_called_once_with(["eth0", "eth1"])
             config = write.call_args_list[1].args[1]
             self.assertIn("AuthenticationMethods publickey\n", config)
             self.assertIn("PasswordAuthentication no\n", config)
@@ -260,7 +292,11 @@ class RenderTests(unittest.TestCase):
             self.assertEqual(run.call_args_list[1].args,
                              ("/usr/sbin/sshd", "-t", "-f", "/run/mynebula-live-sshd.conf"))
             self.assertEqual(run.call_args_list[2].args, ("systemctl", "restart", "ssh.service"))
-        with patch.object(media, "write") as write, patch.object(
+            self.assertEqual(run.call_args_list[4].args,
+                             ("/usr/lib/systemd/systemd-networkd-wait-online", "--any",
+                              "--ipv4", "--timeout=0", "--interface=eth0:routable",
+                              "--interface=eth1:routable"))
+        with patch.object(media, "live_wired_dhcp"), patch.object(media, "write") as write, patch.object(
             media, "run", side_effect=["1000", subprocess.CalledProcessError(1, "sshd")]
         ) as run, self.assertRaises(subprocess.CalledProcessError):
             media.live_discovery(PUBLIC_KEY, ["eth0"])
