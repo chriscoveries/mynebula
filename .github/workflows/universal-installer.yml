@@ -16,7 +16,7 @@ jobs:
     # Do not publish experimental builds from unrelated/fork PRs.
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'p0/live-lan-discovery')
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,3 +76,14 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+      - name: Boot disposable discovery VM (BIOS)
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils mtools fdisk
+          dpkg-query -W qemu-system-x86 qemu-utils mtools fdisk
+          bash -n scripts/test-discovery-vm.sh
+          bash scripts/test-discovery-vm.sh "$RUNNER_TEMP/installer/nebula-universal-AUTO-WIPES.iso"
+          cd "$RUNNER_TEMP/installer"
+          sha256sum --check --strict installer.sha256
