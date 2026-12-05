@@ -319,6 +319,9 @@ def live_discovery(public, wired):
     if not wired:
         raise ValueError("live discovery requires a detected wired interface")
     run("id", "-u", "ubuntu")
+    # Socket activation may not yet have created ssh.service RuntimeDirectory.
+    # sshd -t must work before any listener is restarted or extra links enabled.
+    run("install", "-d", "-o", "root", "-g", "root", "-m", "0755", "/run/sshd")
     # The key is public and must be readable by the unprivileged sshd auth check.
     key = Path("/run/mynebula-live-authorized-keys")
     candidate = Path("/run/mynebula-live-sshd.conf")
