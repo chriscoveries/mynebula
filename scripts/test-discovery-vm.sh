@@ -145,11 +145,14 @@ qemu-system-x86_64 "${firmware_args[@]}" -machine "$machine" -cpu host -m 5120 -
   -drive if=none,id=spare,format=qcow2,file=spare.qcow2,discard=unmap,stats-account-invalid=on,stats-account-failed=on \
   -device virtio-blk-pci,drive=spare,serial=UNAPPROVED_456 \
   -netdev user,id=lan,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:22222-:22 \
-  -device virtio-net-pci,netdev=lan,mac=52:54:00:12:34:01 \
+  -device e1000e,netdev=lan,mac=52:54:00:12:34:01 \
   -netdev user,id=lan2,net=10.0.3.0/24,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:22223-10.0.3.15:22 \
-  -device e1000e,netdev=lan2,mac=52:54:00:12:34:02 >qemu.log 2>&1 &
+  -device virtio-net-pci,netdev=lan2,mac=52:54:00:12:34:02 >qemu.log 2>&1 &
 pid=$!
 # Start with only one connected Ethernet port, before firmware or guest code runs.
+# Keep the unplugged adapter VirtIO: e1000e has a known paused-resume link
+# restoration bug (QEMU upstream 4cadf1023498, queued for stable 8.2.3).
+# Both models still undergo the later positive and recovery tests.
 qmp_deadline=$((SECONDS + 30))
 while [[ ! -S qmp.sock ]] && (( SECONDS < qmp_deadline )); do
   kill -0 "$pid"
@@ -188,8 +191,10 @@ initial_probe='sudo -n test -f /run/mynebula-live-sshd.conf &&
   set -- $SSH_CONNECTION && test "$3" = 10.0.2.15 &&
   for path in /sys/class/net/*; do
     if test "$(cat "$path/address")" = 52:54:00:12:34:02; then
-      test "$(cat "$path/carrier")" = 0 &&
-      test -z "$(ip -4 -o addr show dev "$(basename "$path")" scope global)"
+      carrier=$(cat "$path/carrier") || exit 1
+      addresses=$(ip -4 -o addr show dev "$(basename "$path")" scope global) || exit 1
+      printf "Initial disconnected NIC: %s carrier=%s IPv4=%s\n" "$(basename "$path")" "$carrier" "$addresses"
+      test "$carrier" = 0 && test -z "$addresses"
       exit $?
     fi
   done; exit 1'
@@ -217,6 +222,10 @@ while (( SECONDS < deadline )); do
 done
 if [[ "$ready" != true ]]; then
   cat qemu.log probe.log 2>/dev/null || true
+  # If SSH works but the readiness predicates fail, report guest network state.
+  # This is an isolated fixture with generated keys, never a production host.
+  timeout 15 ssh "${ssh_opts[@]}" -p 22222 -i admin ubuntu@127.0.0.1 \
+    'ip -br link; ip -br -4 addr; networkctl --no-pager list; systemctl is-active ssh.service; sudo -n test -e /run/mynebula-install.json && echo "Unexpected install marker"' || true
   tail -n 100 serial.log 2>/dev/null || true
   # The stock ISO uses VGA; a serial log can be empty even when the guest
   # has reached the installer. Capture its display without sending input.
