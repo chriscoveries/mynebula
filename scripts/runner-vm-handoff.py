@@ -43,8 +43,14 @@ def project(data, vm_id, guest, host_id, host, min_vcpus, min_memory):
     seqs = [uint(row["SEQ"]) for row in history]
     if seqs != sorted(set(seqs)):
         raise ValueError("ambiguous VM history")
+    # A running VM must have one unambiguous current placement among the
+    # records supplied by the controller. Do not infer missing history.
+    if any(uint(row["OID"]) != vm_id for row in history):
+        raise ValueError("history belongs to another VM")
+    if any(uint(row["ETIME"]) == 0 for row in history[:-1]):
+        raise ValueError("ambiguous open VM history")
     latest = history[-1]
-    if (uint(latest["OID"]) != vm_id or uint(latest["HID"]) != host_id
+    if (uint(latest["HID"]) != host_id
             or latest["HOSTNAME"] != host or latest["VM_MAD"] != "kvm"
             or uint(latest["ETIME"]) != 0):
         raise ValueError("unexpected current VM placement")
