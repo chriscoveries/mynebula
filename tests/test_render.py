@@ -539,7 +539,7 @@ class RenderTests(unittest.TestCase):
                 media, "live_wired_dhcp"
             ) as dhcp, patch.object(media, "write"), patch.object(
                 media, "run", side_effect=[""] * failed_command +
-                [subprocess.CalledProcessError(1, "fixture")]
+                [subprocess.CalledProcessError(2 if failed_command == 0 else 1, "fixture")]
             ) as run, self.assertRaises(subprocess.CalledProcessError):
                 media.live_discovery(PUBLIC_KEY, ["eno1"])
             dhcp.assert_not_called()
