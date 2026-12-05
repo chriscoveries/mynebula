@@ -301,8 +301,13 @@ def live_wired_dhcp(wired):
     """Configure DHCP in the live runtime only."""
     if not wired:
         raise ValueError("live discovery requires a detected wired interface")
+    # Distinct early-sorting IDs avoid inheriting cloud-init fields and
+    # take precedence over ordinary interface-name or fallback alias IDs.
+    if any(not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", name) for name in wired):
+        raise ValueError("unsupported wired interface name")
     config = {"network": {"version": 2, "ethernets": {
-        name: dhcp(100 + offset) | {"renderer": "networkd"}
+        "00-mynebula-" + name: dhcp(100 + offset) | {
+            "renderer": "networkd", "match": {"name": name}}
         for offset, name in enumerate(wired)
     }}}
     write(Path("/run/netplan/99-mynebula-live.yaml"), json.dumps(config) + "\n")
