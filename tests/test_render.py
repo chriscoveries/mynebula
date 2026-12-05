@@ -426,15 +426,35 @@ class RenderTests(unittest.TestCase):
             finally:
                 key_path.unlink(missing_ok=True)
 
-    def test_live_discovery_network_failure_precedes_ssh(self):
+    def test_live_discovery_authentication_precedes_network_apply(self):
         media = load_media()
-        with patch.object(media, "live_wired_dhcp", side_effect=subprocess.CalledProcessError(
-            1, "netplan"
-        )), patch.object(media, "run") as run, patch.object(media, "write") as write:
-            with self.assertRaises(subprocess.CalledProcessError):
+        with patch.object(media, "run") as run, patch.object(media, "write") as write:
+            def fail_dhcp(wired):
+                self.assertEqual(wired, ["eno1"])
+                self.assertEqual(run.call_args_list[-2].args,
+                                 ("systemctl", "restart", "ssh.service"))
+                self.assertEqual(run.call_args.args,
+                                 ("systemctl", "is-active", "--quiet", "ssh.service"))
+                self.assertEqual(write.call_args.args[0], Path("/etc/ssh/sshd_config"))
+                raise subprocess.CalledProcessError(1, "netplan")
+            with patch.object(media, "live_wired_dhcp", side_effect=fail_dhcp):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    media.live_discovery(PUBLIC_KEY, ["eno1"])
+            self.assertEqual(run.call_count, 4)
+            self.assertEqual(write.call_count, 3)
+
+    def test_live_discovery_ssh_failure_does_not_apply_network(self):
+        media = load_media()
+        for failed_command in (1, 2, 3):
+            with self.subTest(failed_command=failed_command), patch.object(
+                media, "live_wired_dhcp"
+            ) as dhcp, patch.object(media, "write"), patch.object(
+                media, "run", side_effect=[""] * failed_command +
+                [subprocess.CalledProcessError(1, "fixture")]
+            ) as run, self.assertRaises(subprocess.CalledProcessError):
                 media.live_discovery(PUBLIC_KEY, ["eno1"])
-            run.assert_not_called()
-            write.assert_not_called()
+            dhcp.assert_not_called()
+            self.assertEqual(run.call_count, failed_command + 1)
 
     def test_live_discovery_validates_key_only_sshd_before_restart(self):
         media = load_media()

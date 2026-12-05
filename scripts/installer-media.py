@@ -298,7 +298,7 @@ def volume_id(device):
 
 
 def live_wired_dhcp(wired):
-    """Configure DHCP in the live runtime only, before exposing SSH."""
+    """Configure DHCP in the live runtime only."""
     if not wired:
         raise ValueError("live discovery requires a detected wired interface")
     config = {"network": {"version": 2, "ethernets": {
@@ -311,7 +311,8 @@ def live_wired_dhcp(wired):
 
 def live_discovery(public, wired):
     """Configure the existing live SSH server, then hold Subiquity before storage."""
-    live_wired_dhcp(wired)
+    if not wired:
+        raise ValueError("live discovery requires a detected wired interface")
     run("id", "-u", "ubuntu")
     # The key is public and must be readable by the unprivileged sshd auth check.
     key = Path("/run/mynebula-live-authorized-keys")
@@ -334,6 +335,8 @@ def live_discovery(public, wired):
     write(Path("/etc/ssh/sshd_config"), config)
     run("systemctl", "restart", "ssh.service")
     run("systemctl", "is-active", "--quiet", "ssh.service")
+    # Do not bring up additional wired links until key-only SSH is active.
+    live_wired_dhcp(wired)
     print("MyNebula live LAN discovery: SSH configured; waiting for wired IPv4.",
           flush=True)
     # Wait for any selected physical link, not for every unplugged port.
