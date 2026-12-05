@@ -16,6 +16,60 @@ stop_vm() {
     pid=
   fi
 }
+qmp() {
+  timeout 30 python3 - "$1" <<'PY'
+import json
+import os
+import socket
+import sys
+from pathlib import Path
+
+with socket.socket(socket.AF_UNIX) as sock:
+    sock.settimeout(20)
+    sock.connect("qmp.sock")
+    with sock.makefile("rwb") as stream:
+        greeting = json.loads(stream.readline())
+        assert "QMP" in greeting
+
+        def execute(command, **arguments):
+            stream.write(json.dumps({"execute": command, "arguments": arguments}).encode() + b"\n")
+            stream.flush()
+            while True:
+                response = json.loads(stream.readline())
+                if "event" in response:
+                    continue
+                if "error" in response:
+                    raise RuntimeError(response["error"])
+                return response["return"]
+
+        execute("qmp_capabilities")
+        if sys.argv[1] == "diagnostic":
+            print("QMP status:", execute("query-status"))
+            print("QMP KVM:", execute("query-kvm"))
+            output = Path(os.environ["RUNNER_TEMP"]) / "discovery-screen.ppm"
+            execute("screendump", filename=str(output))
+        elif sys.argv[1] == "disk-proof":
+            # Pause the disposable guest before reading lifetime backend counters.
+            execute("stop")
+            if execute("query-status")["running"]:
+                raise RuntimeError("guest did not pause")
+            stats = execute("query-blockstats")
+            fields = ("wr_bytes", "wr_operations", "unmap_bytes", "unmap_operations",
+                      "failed_wr_operations", "invalid_wr_operations",
+                      "failed_unmap_operations", "invalid_unmap_operations")
+            for disk in ("target", "spare"):
+                matches = [entry["stats"] for entry in stats if entry.get("device") == disk]
+                if len(matches) != 1:
+                    raise RuntimeError(f"expected exactly one block backend for {disk}")
+                counters = {key: matches[0][key] for key in fields}
+                print(f"{disk} lifetime guest block counters: {json.dumps(counters, sort_keys=True)}")
+                if any(type(value) is not int or value != 0 for value in counters.values()):
+                    raise RuntimeError(f"nonzero or invalid write/discard counter for {disk}")
+            print("Both disposable disk backends: zero accounted write/discard operations PASS")
+        else:
+            raise RuntimeError("unknown QMP operation")
+PY
+}
 cleanup() {
   stop_vm
   rm -rf -- "$work"
@@ -68,9 +122,9 @@ qemu-system-x86_64 "${firmware_args[@]}" -machine q35,accel=kvm -cpu host -m 512
   -display none -serial file:serial.log -monitor none -qmp unix:qmp.sock,server=on,wait=off -no-reboot \
   -device qemu-xhci -drive if=none,id=usb,format=raw,file=boot.img,readonly=on \
   -device usb-storage,drive=usb,bootindex=1 \
-  -drive if=none,id=target,format=qcow2,file=target.qcow2 \
+  -drive if=none,id=target,format=qcow2,file=target.qcow2,discard=unmap,stats-account-invalid=on,stats-account-failed=on \
   -device virtio-blk-pci,drive=target,serial=APPROVED_123 \
-  -drive if=none,id=spare,format=qcow2,file=spare.qcow2 \
+  -drive if=none,id=spare,format=qcow2,file=spare.qcow2,discard=unmap,stats-account-invalid=on,stats-account-failed=on \
   -device virtio-blk-pci,drive=spare,serial=UNAPPROVED_456 \
   -netdev user,id=lan,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:22222-:22 \
   -device virtio-net-pci,netdev=lan >qemu.log 2>&1 &
@@ -104,36 +158,7 @@ if [[ "$ready" != true ]]; then
   # The stock ISO uses VGA; a serial log can be empty even when the guest
   # has reached the installer. Capture its display without sending input.
   if [[ -S qmp.sock ]]; then
-    timeout 10 python3 - <<'PY' || echo 'QMP diagnostic unavailable' >&2
-import json
-import os
-import socket
-from pathlib import Path
-
-with socket.socket(socket.AF_UNIX) as sock:
-    sock.settimeout(5)
-    sock.connect("qmp.sock")
-    with sock.makefile("rwb") as stream:
-        greeting = json.loads(stream.readline())
-        assert "QMP" in greeting
-
-        def execute(command, **arguments):
-            stream.write(json.dumps({"execute": command, "arguments": arguments}).encode() + b"\n")
-            stream.flush()
-            while True:
-                response = json.loads(stream.readline())
-                if "event" in response:
-                    continue
-                if "error" in response:
-                    raise RuntimeError(response["error"])
-                return response["return"]
-
-        execute("qmp_capabilities")
-        print("QMP status:", execute("query-status"))
-        print("QMP KVM:", execute("query-kvm"))
-        output = Path(os.environ["RUNNER_TEMP"]) / "discovery-screen.ppm"
-        execute("screendump", filename=str(output))
-PY
+    qmp diagnostic || echo 'QMP diagnostic unavailable' >&2
   fi
   echo "$firmware discovery did not reach authenticated DHCP readiness" >&2
   exit 1
@@ -151,6 +176,7 @@ deny -i admin root@127.0.0.1
 deny -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive ubuntu@127.0.0.1
 # Positive control after negative cases; verify hold remains active.
 timeout 15 ssh "${ssh_opts[@]}" -i admin ubuntu@127.0.0.1 "$probe"
+qmp disk-proof
 stop_vm
 for disk in target spare; do
   qemu-img compare -f raw -F qcow2 "$disk.baseline" "$disk.qcow2"
