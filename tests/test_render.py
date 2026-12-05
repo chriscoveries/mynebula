@@ -263,12 +263,15 @@ class RenderTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("MYNEBULA_NATIVE_NETPLAN") == "1",
                          "native Netplan fixture enabled explicitly in CI")
     def test_native_live_dhcp_generation(self):
-        # Netplan 1.2 split its native backend compiler from the systemd
-        # generator. No daemon reload, apply, or real network changes.
+        # Netplan 1.2 separates backend compilation from systemd unit
+        # generation. Follow upstream tests and exercise both in a temp root.
         compiler = Path("/usr/libexec/netplan/configure")
-        if not compiler.is_file():
-            compiler = Path("/usr/libexec/netplan/generate")
-        self.assertTrue(compiler.is_file(), "native Netplan compiler required")
+        generator = Path("/usr/lib/systemd/system-generators/netplan")
+        self.assertTrue(compiler.is_file(), "Netplan 1.2 compiler required")
+        self.assertTrue(generator.is_file(), "Netplan systemd generator required")
+        # Use a real container interface for the positive wait-online control:
+        # Netplan's generator deliberately ignores nonexistent physical links.
+        self.assertTrue(Path("/sys/class/net/eth0").exists(), "CI eth0 required")
         media = load_media()
         for fallback in (False, True):
             with self.subTest(cloud_init_fallback=fallback), tempfile.TemporaryDirectory() as directory:
@@ -286,21 +289,48 @@ class RenderTests(unittest.TestCase):
                                   real_write(root / path.relative_to("/"), data)), patch.object(
                     media, "run"
                 ) as run:
-                    media.live_wired_dhcp(["eno1", "enp2s0"])
+                    media.live_wired_dhcp(["eth0", "eno1"])
                     run.assert_called_once_with("netplan", "apply")
                 subprocess.run([str(compiler), "--root-dir", str(root)],
                                check=True, timeout=30)
                 output = root / "run/systemd/network"
                 files = {path.name: path.read_text() for path in output.glob("*.network")}
-                self.assertEqual(set(files), {"10-netplan-eno1.network",
-                                              "10-netplan-enp2s0.network"})
-                for name, metric in (("eno1", 100), ("enp2s0", 101)):
+                self.assertEqual(set(files), {"10-netplan-eth0.network",
+                                              "10-netplan-eno1.network"})
+                for name, metric in (("eth0", 100), ("eno1", 101)):
                     rendered = files[f"10-netplan-{name}.network"]
                     self.assertIn("DHCP=ipv4\n", rendered)
                     self.assertIn(f"RouteMetric={metric}\n", rendered)
-                    self.assertIn("RequiredForOnline=no\n", rendered)
                 if fallback:
                     self.assertIn("02:00:00:00:00:01", files["10-netplan-eno1.network"])
+
+                # In 1.2, optional links are excluded from the generated
+                # wait-online unit; RequiredForOnline=no is no longer emitted.
+                # Prove both the all-optional case and a required-link control.
+                for required in (False, True):
+                    if required:
+                        fragment = root / "run/netplan/99-mynebula-live.yaml"
+                        config = json.loads(fragment.read_text())
+                        config["network"]["ethernets"]["eth0"]["optional"] = False
+                        real_write(fragment, json.dumps(config) + "\n")
+                    dirs = [root / f"generated-{required}" / phase
+                            for phase in ("normal", "early", "late")]
+                    for path in dirs:
+                        path.mkdir(parents=True)
+                    subprocess.run([str(generator), "--root-dir", str(root),
+                                    *(str(path) for path in dirs)],
+                                   env={**os.environ, "NETPLAN_PARSER_IGNORE_ERRORS": "0"},
+                                   check=True, timeout=30)
+                    normal, _, late = dirs
+                    service = "systemd-networkd-wait-online.service"
+                    override = (late / f"{service}.d/10-netplan.conf").read_text()
+                    enabled = normal / "network-online.target.wants" / service
+                    self.assertEqual(enabled.is_symlink(), required)
+                    self.assertNotIn("-i eno1", override)
+                    if required:
+                        self.assertIn("-i eth0", override)
+                    else:
+                        self.assertNotIn("ExecStart=", override)
 
     def test_live_discovery_network_failure_precedes_ssh(self):
         media = load_media()
