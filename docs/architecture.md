@@ -19,6 +19,12 @@
 
 Phase 1 is host OS and KVM, independent from the control plane. Phase 2 is OpenNebula host package compatibility and frontend enrolment. Phase 3 adds VM networks and shared/local datastores.
 
+## Incus working-group substrate
+
+The agreed architecture is recorded in [Eagle #247](https://github.com/chriscoveriesorg/eagle/issues/247) and its [design PR](https://github.com/chriscoveriesorg/eagle/pull/246). MyNebula owns node provisioning and the Incus fleet substrate; [Hostops](https://github.com/chriscoveriesorg/hostops) owns versioned images and profiles. Campaign Manager is Eagle's thin coordination layer and CCCC manages agent work.
+
+Qualify one disposable Incus node with a native storage pool, restricted project, unprivileged fixture container, network boundary, quotas and metrics. Measure disk allocation, image replacement and cold resume under the Eagle acceptance contract. Keep OpenNebula/KVM for distinct VM workloads and avoid dual control of a single runtime. Coder and PostgreSQL are out of the workspace design. No live installation or production migration is authorised by this document.
+
 ## Current requirements
 
 - Linux kernel 7.3 features on Ubuntu 26.10 (interim release, security support ends July 2027).
