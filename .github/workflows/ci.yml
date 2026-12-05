@@ -25,3 +25,17 @@ jobs:
               apt-get install -y --no-install-recommends netplan-generator python3 python3-yaml &&
               dpkg-query -W netplan-generator libnetplan1 &&
               cd /src && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p test_render.py -k test_native_live_dhcp_generation -v'
+      - name: Authenticate live SSH fixture with Ubuntu 26.04 native OpenSSH
+        timeout-minutes: 5
+        run: |
+          docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" \
+            -e MYNEBULA_NATIVE_SSH=1 \
+            ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd \
+            bash -euc 'printf "#!/bin/sh\nexit 101\n" > /usr/sbin/policy-rc.d &&
+              chmod 755 /usr/sbin/policy-rc.d &&
+              apt-get update -q &&
+              apt-get install -y --no-install-recommends openssh-server python3 python3-yaml &&
+              dpkg-query -W openssh-server openssh-client &&
+              mkdir -p /run/sshd &&
+              (id ubuntu >/dev/null 2>&1 || useradd -m -s /bin/sh ubuntu) &&
+              cd /src && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p test_render.py -k test_native_live_ssh_authentication -v'
