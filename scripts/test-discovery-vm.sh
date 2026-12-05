@@ -2,7 +2,9 @@
 # Hosted CI only: boot a disposable copy of the exact discovery ISO as virtual USB.
 set -Eeuo pipefail
 [[ "$GITHUB_ACTIONS" == true && "$RUNNER_ENVIRONMENT" == github-hosted ]]
-[[ $# == 1 && -f "$1" && ! -L "$1" ]]
+[[ ( $# == 1 || $# == 2 ) && -f "$1" && ! -L "$1" ]]
+firmware=${2:-bios}
+[[ "$firmware" == bios || "$firmware" == uefi ]]
 iso=$(realpath -e "$1")
 umask 077
 work=$(mktemp -d "$RUNNER_TEMP/discovery-vm.XXXXXX")
@@ -51,7 +53,18 @@ if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
   sudo setfacl -m "u:$(id -u):rw" /dev/kvm
 fi
 [[ -r /dev/kvm && -w /dev/kvm ]]
-qemu-system-x86_64 -machine q35,accel=kvm -cpu host -m 5120 -smp 2 \
+firmware_args=()
+if [[ "$firmware" == uefi ]]; then
+  # Ubuntu OVMF 4 MiB layout; immutable firmware, fresh guest-local NVRAM.
+  code=/usr/share/OVMF/OVMF_CODE_4M.fd
+  vars=/usr/share/OVMF/OVMF_VARS_4M.fd
+  [[ -r "$code" && -r "$vars" ]]
+  cp "$vars" OVMF_VARS.fd
+  chmod u+w OVMF_VARS.fd
+  firmware_args=(-drive "if=pflash,format=raw,unit=0,readonly=on,file=$code"
+    -drive "if=pflash,format=raw,unit=1,file=OVMF_VARS.fd")
+fi
+qemu-system-x86_64 "${firmware_args[@]}" -machine q35,accel=kvm -cpu host -m 5120 -smp 2 \
   -display none -serial file:serial.log -monitor none -qmp unix:qmp.sock,server=on,wait=off -no-reboot \
   -device qemu-xhci -drive if=none,id=usb,format=raw,file=boot.img,readonly=on \
   -device usb-storage,drive=usb,bootindex=1 \
@@ -70,6 +83,11 @@ probe='sudo -n test -f /run/mynebula-live-sshd.conf &&
   systemctl is-active --quiet ssh.service &&
   sudo -n test ! -e /run/mynebula-install.json &&
   ip -4 -o addr show scope global | grep -F "10.0.2.15/"'
+if [[ "$firmware" == uefi ]]; then
+  probe+=' && test -d /sys/firmware/efi'
+else
+  probe+=' && test ! -d /sys/firmware/efi'
+fi
 ready=false
 deadline=$((SECONDS + 1200))
 while (( SECONDS < deadline )); do
@@ -117,7 +135,7 @@ with socket.socket(socket.AF_UNIX) as sock:
         execute("screendump", filename=str(output))
 PY
   fi
-  echo 'Discovery did not reach authenticated DHCP readiness' >&2
+  echo "$firmware discovery did not reach authenticated DHCP readiness" >&2
   exit 1
 fi
 # Require explicit auth rejection, not a timeout or transport failure.
@@ -137,4 +155,4 @@ stop_vm
 for disk in target spare; do
   qemu-img compare -f raw -F qcow2 "$disk.baseline" "$disk.qcow2"
 done
-printf '%s\n' 'Disposable BIOS virtual-USB discovery: DHCP, key login, auth rejection, and equal final disk sectors PASS.' 
+printf 'Disposable %s virtual-USB discovery: DHCP, key login, auth rejection, and equal final disk sectors PASS.\n' "$firmware"
