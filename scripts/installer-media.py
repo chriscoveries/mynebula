@@ -322,6 +322,9 @@ def live_discovery(public, wired):
     # Socket activation may not yet have created ssh.service RuntimeDirectory.
     # sshd -t must work before any listener is restarted or extra links enabled.
     run("install", "-d", "-o", "root", "-g", "root", "-m", "0755", "/run/sshd")
+    # A live image may not yet have its default host keys. Generate missing
+    # keys only; never rotate existing keys or change the host trust policy.
+    run("ssh-keygen", "-A")
     # The key is public and must be readable by the unprivileged sshd auth check.
     key = Path("/run/mynebula-live-authorized-keys")
     candidate = Path("/run/mynebula-live-sshd.conf")

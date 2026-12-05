@@ -359,8 +359,8 @@ class RenderTests(unittest.TestCase):
         media = load_media()
         with tempfile.TemporaryDirectory(prefix="mynebula-ssh-", dir="/run") as directory:
             root = Path(directory)
-            host, client, wrong = (root / name for name in ("host", "client", "wrong"))
-            for key in (host, client, wrong):
+            client, wrong = (root / name for name in ("client", "wrong"))
+            for key in (client, wrong):
                 subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "",
                                 "-f", str(key)], check=True, timeout=10)
             public = " ".join(client.with_suffix(".pub").read_text().split()[:2])
@@ -389,8 +389,26 @@ class RenderTests(unittest.TestCase):
             self.assertEqual(runtime.stat().st_uid, 0)
             self.assertEqual(runtime.stat().st_gid, 0)
             self.assertEqual(runtime.stat().st_mode & 0o777, 0o755)
-            subprocess.run(["/usr/sbin/sshd", "-t", "-f", str(config),
-                            "-o", f"HostKey={host}"], check=True, timeout=10)
+            # Exercise the actual production command and default host key paths,
+            # rather than injecting a fixture-only host key. Container only.
+            host_keys = [Path(f"/etc/ssh/ssh_host_{kind}_key")
+                         for kind in ("rsa", "ecdsa", "ed25519")]
+            for key in host_keys:
+                key.unlink(missing_ok=True)
+                key.with_suffix(".pub").unlink(missing_ok=True)
+            keygen = calls.call_args_list[2].args
+            self.assertEqual(keygen, ("ssh-keygen", "-A"))
+            subprocess.run(keygen, check=True, timeout=30)
+            public_before = {key: key.with_suffix(".pub").read_bytes() for key in host_keys}
+            for key in host_keys:
+                self.assertTrue(key.is_file())
+                self.assertEqual(key.stat().st_mode & 0o077, 0)
+            subprocess.run(keygen, check=True, timeout=30)
+            self.assertEqual(public_before, {key: key.with_suffix(".pub").read_bytes()
+                                             for key in host_keys})
+            host = host_keys[-1]
+            subprocess.run(["/usr/sbin/sshd", "-t", "-f", str(config)],
+                           check=True, timeout=10)
             self.assertFalse(key_path.exists(), "fixture must not overwrite a key")
             try:
                 media.write(key_path, key_text, **key_write.kwargs)
@@ -474,12 +492,12 @@ class RenderTests(unittest.TestCase):
             with patch.object(media, "live_wired_dhcp", side_effect=fail_dhcp):
                 with self.assertRaises(subprocess.CalledProcessError):
                     media.live_discovery(PUBLIC_KEY, ["eno1"])
-            self.assertEqual(run.call_count, 5)
+            self.assertEqual(run.call_count, 6)
             self.assertEqual(write.call_count, 3)
 
     def test_live_discovery_ssh_failure_does_not_apply_network(self):
         media = load_media()
-        for failed_command in (1, 2, 3, 4):
+        for failed_command in (0, 1, 2, 3, 4, 5):
             with self.subTest(failed_command=failed_command), patch.object(
                 media, "live_wired_dhcp"
             ) as dhcp, patch.object(media, "write"), patch.object(
@@ -512,19 +530,20 @@ class RenderTests(unittest.TestCase):
             self.assertEqual(write.call_args_list[2].args, (Path("/etc/ssh/sshd_config"), config))
             self.assertEqual(run.call_args_list[1].args,
                              ("install", "-d", "-o", "root", "-g", "root", "-m", "0755", "/run/sshd"))
-            self.assertEqual(run.call_args_list[2].args,
+            self.assertEqual(run.call_args_list[2].args, ("ssh-keygen", "-A"))
+            self.assertEqual(run.call_args_list[3].args,
                              ("/usr/sbin/sshd", "-t", "-f", "/run/mynebula-live-sshd.conf"))
-            self.assertEqual(run.call_args_list[3].args, ("systemctl", "restart", "ssh.service"))
-            self.assertEqual(run.call_args_list[5].args,
+            self.assertEqual(run.call_args_list[4].args, ("systemctl", "restart", "ssh.service"))
+            self.assertEqual(run.call_args_list[6].args,
                              ("/usr/lib/systemd/systemd-networkd-wait-online", "--any",
                               "--ipv4", "--timeout=0", "--interface=eth0:routable",
                               "--interface=eth1:routable"))
         with patch.object(media, "live_wired_dhcp"), patch.object(media, "write") as write, patch.object(
-            media, "run", side_effect=["1000", "", subprocess.CalledProcessError(1, "sshd")]
+            media, "run", side_effect=["1000", "", "", subprocess.CalledProcessError(1, "sshd")]
         ) as run, self.assertRaises(subprocess.CalledProcessError):
             media.live_discovery(PUBLIC_KEY, ["eth0"])
         self.assertEqual(write.call_count, 2)
-        self.assertEqual(run.call_count, 3)
+        self.assertEqual(run.call_count, 4)
 
     def test_hardware_hostname_uses_permanent_mac_then_dmi(self):
         media = load_media()
