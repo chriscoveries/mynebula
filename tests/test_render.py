@@ -358,61 +358,71 @@ class RenderTests(unittest.TestCase):
             config = root / "sshd_config"
             config.write_text(candidate_write.args[1])
             self.assertFalse(key_path.exists(), "fixture must not overwrite a key")
-            port = "22222"  # private container loopback only; never published
-            options = ["/usr/sbin/sshd", "-f", str(config), "-o", f"HostKey={host}",
-                       "-o", "ListenAddress=127.0.0.1", "-p", port,
-                       "-o", f"PidFile={root / 'pid'}"]
-            known = root / "known_hosts"
-            known.write_text(f"[127.0.0.1]:{port} " +
-                             host.with_suffix(".pub").read_text())
             try:
                 media.write(key_path, key_text, **key_write.kwargs)
-                effective = subprocess.run(options + ["-T"], check=True,
-                                           capture_output=True, text=True, timeout=10).stdout
-                for directive in ("authenticationmethods publickey", "passwordauthentication no",
-                                  "kbdinteractiveauthentication no", "permitrootlogin no",
-                                  "pubkeyauthentication yes", "allowusers ubuntu",
-                                  "disableforwarding yes", "strictmodes yes",
-                                  f"authorizedkeysfile {key_path}"):
-                    self.assertIn(directive, effective.splitlines())
-                log = root / "sshd.log"
-                with log.open("w") as stderr:
-                    daemon = subprocess.Popen(options + ["-D", "-e"], stderr=stderr)
-                    try:
-                        import time
-                        deadline = time.monotonic() + 10
-                        while "Server listening on" not in log.read_text():
-                            if daemon.poll() is not None or time.monotonic() > deadline:
-                                self.fail(log.read_text())
-                            time.sleep(0.05)
-                        def connect(user, identity, method="publickey"):
-                            return subprocess.run(
-                                ["ssh", "-F", "/dev/null", "-p", port, "-i", str(identity),
-                                 "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
-                                 "-o", "IdentityAgent=none", "-o", "StrictHostKeyChecking=yes",
-                                 "-o", f"UserKnownHostsFile={known}",
-                                 "-o", "GlobalKnownHostsFile=/dev/null",
-                                 "-o", f"PreferredAuthentications={method}",
-                                 "-o", "ConnectTimeout=5", f"{user}@127.0.0.1", "id -un"],
-                                capture_output=True, text=True, timeout=15)
-                        accepted = connect("ubuntu", client)
-                        self.assertEqual(accepted.returncode, 0,
-                                         accepted.stderr + log.read_text())
-                        self.assertEqual(accepted.stdout.strip(), "ubuntu")
-                        for user, identity, method in (("ubuntu", wrong, "publickey"),
-                                                       ("ubuntu", client, "password"),
-                                                       ("root", client, "publickey")):
-                            with self.subTest(user=user, method=method, identity=identity.name):
-                                denied = connect(user, identity, method)
-                                self.assertEqual(denied.returncode, 255, denied.stdout)
-                                self.assertIn("Permission denied (publickey)", denied.stderr)
-                    finally:
-                        daemon.terminate()
-                        try:
-                            daemon.wait(timeout=5)
-                        except subprocess.TimeoutExpired:
-                            daemon.kill()
-                            daemon.wait(timeout=5)
+                for socket_activated in (False, True):
+                    with self.subTest(socket_activated=socket_activated):
+                        port = str(22222 + int(socket_activated))  # private container loopback
+                        # Distinct configured port proves the inherited listener is used.
+                        configured_port = "22224" if socket_activated else port
+                        options = ["/usr/sbin/sshd", "-f", str(config), "-o", f"HostKey={host}",
+                                   "-o", "ListenAddress=127.0.0.1", "-p", configured_port,
+                                   "-o", f"PidFile={root / 'pid'}"]
+                        known = root / "known_hosts"
+                        known.write_text(f"[127.0.0.1]:{port} " +
+                                         host.with_suffix(".pub").read_text())
+                        effective = subprocess.run(options + ["-T"], check=True,
+                                                   capture_output=True, text=True, timeout=10).stdout
+                        for directive in ("authenticationmethods publickey", "passwordauthentication no",
+                                          "kbdinteractiveauthentication no", "permitrootlogin no",
+                                          "pubkeyauthentication yes", "allowusers ubuntu",
+                                          "disableforwarding yes", "strictmodes yes",
+                                          f"authorizedkeysfile {key_path}"):
+                            self.assertIn(directive, effective.splitlines())
+                        log = root / f"sshd-{port}.log"
+                        launch = options + ["-D", "-e"]
+                        ready = "Server listening on"
+                        if socket_activated:
+                            # Inherited listener without a privileged systemd container.
+                            launch = ["systemd-socket-activate", "-l", f"127.0.0.1:{port}"] + launch
+                            ready = "Listening on"
+                        with log.open("w") as stderr:
+                            daemon = subprocess.Popen(launch, stderr=stderr)
+                            try:
+                                import time
+                                deadline = time.monotonic() + 10
+                                while ready not in log.read_text():
+                                    if daemon.poll() is not None or time.monotonic() > deadline:
+                                        self.fail(log.read_text())
+                                    time.sleep(0.05)
+                                def connect(user, identity, method="publickey"):
+                                    return subprocess.run(
+                                        ["ssh", "-F", "/dev/null", "-p", port, "-i", str(identity),
+                                         "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+                                         "-o", "IdentityAgent=none", "-o", "StrictHostKeyChecking=yes",
+                                         "-o", f"UserKnownHostsFile={known}",
+                                         "-o", "GlobalKnownHostsFile=/dev/null",
+                                         "-o", f"PreferredAuthentications={method}",
+                                         "-o", "ConnectTimeout=5", f"{user}@127.0.0.1", "id -un"],
+                                        capture_output=True, text=True, timeout=15)
+                                accepted = connect("ubuntu", client)
+                                self.assertEqual(accepted.returncode, 0,
+                                                 accepted.stderr + log.read_text())
+                                self.assertEqual(accepted.stdout.strip(), "ubuntu")
+                                for user, identity, method in (("ubuntu", wrong, "publickey"),
+                                                               ("ubuntu", client, "password"),
+                                                               ("root", client, "publickey")):
+                                    with self.subTest(user=user, method=method, identity=identity.name):
+                                        denied = connect(user, identity, method)
+                                        self.assertEqual(denied.returncode, 255, denied.stdout)
+                                        self.assertIn("Permission denied (publickey)", denied.stderr)
+                            finally:
+                                daemon.terminate()
+                                try:
+                                    daemon.wait(timeout=5)
+                                except subprocess.TimeoutExpired:
+                                    daemon.kill()
+                                    daemon.wait(timeout=5)
             finally:
                 key_path.unlink(missing_ok=True)
 
