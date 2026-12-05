@@ -15,3 +15,28 @@ jobs:
       - run: python -m unittest discover -s tests -v
       - run: python -m py_compile scripts/*.py
       - run: bash -n scripts/*.sh
+      - name: Compile live DHCP fixture with Ubuntu 26.04 native Netplan
+        timeout-minutes: 5
+        run: |
+          docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" \
+            -e MYNEBULA_NATIVE_NETPLAN=1 \
+            ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd \
+            bash -euc 'apt-get update -q &&
+              apt-get install -y --no-install-recommends netplan-generator python3 python3-yaml &&
+              dpkg-query -W netplan-generator libnetplan1 &&
+              cd /src && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p test_render.py -k test_native_live_dhcp_generation -v'
+      - name: Authenticate live SSH fixture with Ubuntu 26.04 native OpenSSH
+        timeout-minutes: 5
+        run: |
+          docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" \
+            -e MYNEBULA_NATIVE_SSH=1 \
+            ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd \
+            bash -euc 'printf "#!/bin/sh\nexit 101\n" > /usr/sbin/policy-rc.d &&
+              chmod 755 /usr/sbin/policy-rc.d &&
+              apt-get update -q &&
+              apt-get install -y --no-install-recommends openssh-server systemd sudo python3 python3-yaml &&
+              dpkg-query -W openssh-server openssh-client systemd passwd sudo &&
+              # The base OCI image may already ship ubuntu; reproduce the live ISO cold start.
+              # Account reset is confined to this throwaway container, with /src read-only.
+              if id -u ubuntu >/dev/null 2>&1; then userdel ubuntu; fi &&
+              cd /src && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p test_render.py -k test_native_live_ssh_authentication -v'

@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# Hosted CI only: boot a disposable copy of the exact discovery ISO as virtual USB.
+set -Eeuo pipefail
+[[ "$GITHUB_ACTIONS" == true && "$RUNNER_ENVIRONMENT" == github-hosted ]]
+[[ ( $# == 1 || $# == 2 ) && -f "$1" && ! -L "$1" ]]
+firmware=${2:-bios}
+[[ "$firmware" == bios || "$firmware" == uefi ]]
+iso=$(realpath -e "$1")
+umask 077
+work=$(mktemp -d "$RUNNER_TEMP/discovery-vm.XXXXXX")
+pid=
+stop_vm() {
+  if [[ -n "$pid" ]]; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    pid=
+  fi
+}
+qmp() {
+  timeout 30 python3 - "$1" <<'PY'
+import json
+import os
+import socket
+import sys
+from pathlib import Path
+
+with socket.socket(socket.AF_UNIX) as sock:
+    sock.settimeout(20)
+    sock.connect("qmp.sock")
+    with sock.makefile("rwb") as stream:
+        greeting = json.loads(stream.readline())
+        assert "QMP" in greeting
+
+        def execute(command, **arguments):
+            stream.write(json.dumps({"execute": command, "arguments": arguments}).encode() + b"\n")
+            stream.flush()
+            while True:
+                response = json.loads(stream.readline())
+                if "event" in response:
+                    continue
+                if "error" in response:
+                    raise RuntimeError(response["error"])
+                return response["return"]
+
+        execute("qmp_capabilities")
+        if sys.argv[1] == "diagnostic":
+            print("QMP status:", execute("query-status"))
+            print("QMP KVM:", execute("query-kvm"))
+            output = Path(os.environ["RUNNER_TEMP"]) / "discovery-screen.ppm"
+            execute("screendump", filename=str(output))
+        elif sys.argv[1] == "disk-proof":
+            # Pause the disposable guest before reading lifetime backend counters.
+            execute("stop")
+            if execute("query-status")["running"]:
+                raise RuntimeError("guest did not pause")
+            stats = execute("query-blockstats")
+            fields = ("wr_bytes", "wr_operations", "unmap_bytes", "unmap_operations",
+                      "failed_wr_operations", "invalid_wr_operations",
+                      "failed_unmap_operations", "invalid_unmap_operations")
+            for disk in ("target", "spare"):
+                matches = [entry["stats"] for entry in stats if entry.get("device") == disk]
+                if len(matches) != 1:
+                    raise RuntimeError(f"expected exactly one block backend for {disk}")
+                counters = {key: matches[0][key] for key in fields}
+                print(f"{disk} lifetime guest block counters: {json.dumps(counters, sort_keys=True)}")
+                if any(type(value) is not int or value != 0 for value in counters.values()):
+                    raise RuntimeError(f"nonzero or invalid write/discard counter for {disk}")
+            print("Both disposable disk backends: zero accounted write/discard operations PASS")
+        else:
+            raise RuntimeError("unknown QMP operation")
+PY
+}
+cleanup() {
+  stop_vm
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
+cd "$work"
+# Never write the published image, mount host devices, or pass real disks.
+cp --reflink=auto "$iso" boot.img
+chmod u+w boot.img
+start=$(sfdisk --json boot.img | jq -er '
+  .partitiontable | select(.label == "gpt" and .sectorsize == 512) |
+  [.partitions[] | select(.type == "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7" and .size == 32768)] |
+  select(length == 1) | .[0].start')
+[[ "$start" =~ ^[0-9]+$ ]]
+offset=$((start * 512))
+[[ "$(blkid -p -O "$offset" -S 16777216 -s LABEL -o value boot.img)" == MYNEBCFG ]]
+ssh-keygen -q -t ed25519 -N '' -f admin
+ssh-keygen -q -t ed25519 -N '' -f wrong
+jq -n --arg key "$(cut -d ' ' -f 1,2 admin.pub)" \
+  '{discovery_only:true,admin_public_key:$key}' > private.json
+mcopy -i "boot.img@@$offset" private.json ::private.json
+mcopy -i "boot.img@@$offset" ::private.json seed-check.json
+cmp private.json seed-check.json
+for disk in target spare; do
+  truncate -s 16G "$disk.baseline"
+  printf 'mynebula disposable %s sentinel\n' "$disk" | dd of="$disk.baseline" bs=512 seek=2048 conv=notrunc status=none
+  qemu-img convert -f raw -O qcow2 "$disk.baseline" "$disk.qcow2"
+done
+# Two separate isolated SLIRP DHCP networks; localhost SSH forwards only, no guest Internet.
+# Hosted runner only: grant this user access without running QEMU as root
+# or making KVM world-writable. Fail explicitly rather than silently use TCG.
+[[ -c /dev/kvm ]] || { echo 'Hosted runner has no KVM device' >&2; exit 1; }
+if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+  command -v setfacl >/dev/null || sudo apt-get install -y -q --no-install-recommends acl
+  sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+fi
+[[ -r /dev/kvm && -w /dev/kvm ]]
+firmware_args=()
+if [[ "$firmware" == uefi ]]; then
+  # Ubuntu OVMF 4 MiB layout; immutable firmware, fresh guest-local NVRAM.
+  code=/usr/share/OVMF/OVMF_CODE_4M.fd
+  vars=/usr/share/OVMF/OVMF_VARS_4M.fd
+  [[ -r "$code" && -r "$vars" ]]
+  cp "$vars" OVMF_VARS.fd
+  chmod u+w OVMF_VARS.fd
+  firmware_args=(-drive "if=pflash,format=raw,unit=0,readonly=on,file=$code"
+    -drive "if=pflash,format=raw,unit=1,file=OVMF_VARS.fd")
+fi
+qemu-system-x86_64 "${firmware_args[@]}" -machine q35,accel=kvm -cpu host -m 5120 -smp 2 \
+  -display none -serial file:serial.log -monitor none -qmp unix:qmp.sock,server=on,wait=off -no-reboot \
+  -device qemu-xhci -drive if=none,id=usb,format=raw,file=boot.img,readonly=on \
+  -device usb-storage,drive=usb,bootindex=1 \
+  -drive if=none,id=target,format=qcow2,file=target.qcow2,discard=unmap,stats-account-invalid=on,stats-account-failed=on \
+  -device virtio-blk-pci,drive=target,serial=APPROVED_123 \
+  -drive if=none,id=spare,format=qcow2,file=spare.qcow2,discard=unmap,stats-account-invalid=on,stats-account-failed=on \
+  -device virtio-blk-pci,drive=spare,serial=UNAPPROVED_456 \
+  -netdev user,id=lan,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:22222-:22 \
+  -device virtio-net-pci,netdev=lan,mac=52:54:00:12:34:01 \
+  -netdev user,id=lan2,net=10.0.3.0/24,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:22223-10.0.3.15:22 \
+  -device e1000e,netdev=lan2,mac=52:54:00:12:34:02 >qemu.log 2>&1 &
+pid=$!
+ssh_opts=(-F /dev/null -o ConnectTimeout=5 -o ConnectionAttempts=1
+  -o UserKnownHostsFile="$work/known_hosts" -o GlobalKnownHostsFile=/dev/null
+  -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes -o BatchMode=yes)
+# TOFU is limited to this disposable localhost guest; not a production trust proof.
+probe='sudo -n test -f /run/mynebula-live-sshd.conf &&
+  systemctl is-active --quiet ssh.service &&
+  sudo -n test ! -e /run/mynebula-install.json &&
+  nic1=$(ip -4 -o addr show scope global | grep -F "10.0.2.15/" | cut -d " " -f 2) &&
+  nic2=$(ip -4 -o addr show scope global | grep -F "10.0.3.15/" | cut -d " " -f 2) &&
+  test -n "$nic1" && test -n "$nic2" && test "$nic1" != "$nic2"'
+if [[ "$firmware" == uefi ]]; then
+  probe+=' && test -d /sys/firmware/efi'
+else
+  probe+=' && test ! -d /sys/firmware/efi'
+fi
+probe_primary="$probe"' && set -- $SSH_CONNECTION && test "$3" = 10.0.2.15'
+probe_secondary="$probe"' && set -- $SSH_CONNECTION && test "$3" = 10.0.3.15'
+ready=false
+deadline=$((SECONDS + 1200))
+while (( SECONDS < deadline )); do
+  if ! kill -0 "$pid" 2>/dev/null; then break; fi
+  if timeout 15 ssh "${ssh_opts[@]}" -p 22222 -i admin ubuntu@127.0.0.1 "$probe_primary" >probe.log 2>&1 &&
+     timeout 15 ssh "${ssh_opts[@]}" -p 22223 -i admin ubuntu@127.0.0.1 "$probe_secondary" >>probe.log 2>&1; then
+    ready=true
+    break
+  fi
+  sleep 5
+done
+if [[ "$ready" != true ]]; then
+  cat qemu.log probe.log 2>/dev/null || true
+  tail -n 100 serial.log 2>/dev/null || true
+  # The stock ISO uses VGA; a serial log can be empty even when the guest
+  # has reached the installer. Capture its display without sending input.
+  if [[ -S qmp.sock ]]; then
+    qmp diagnostic || echo 'QMP diagnostic unavailable' >&2
+  fi
+  echo "$firmware discovery did not reach authenticated DHCP readiness" >&2
+  exit 1
+fi
+# Require explicit auth rejection, not a timeout or transport failure.
+deny() {
+  if timeout 15 ssh "${ssh_opts[@]}" "$@" true >denial.log 2>&1; then
+    echo 'Unexpected SSH authentication success' >&2
+    return 1
+  fi
+  grep -F 'Permission denied (publickey)' denial.log
+}
+for port in 22222 22223; do
+  deny -p "$port" -i wrong ubuntu@127.0.0.1
+  deny -p "$port" -i admin root@127.0.0.1
+  deny -p "$port" -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive ubuntu@127.0.0.1
+done
+# Positive controls after negative cases; verify hold remains active on both links.
+timeout 15 ssh "${ssh_opts[@]}" -p 22222 -i admin ubuntu@127.0.0.1 "$probe_primary"
+timeout 15 ssh "${ssh_opts[@]}" -p 22223 -i admin ubuntu@127.0.0.1 "$probe_secondary"
+qmp disk-proof
+stop_vm
+for disk in target spare; do
+  qemu-img compare -f raw -F qcow2 "$disk.baseline" "$disk.qcow2"
+done
+printf 'Disposable %s virtual-USB discovery: dual Ethernet DHCP, key login and auth rejection on both links, and equal final disk sectors PASS.\n' "$firmware"

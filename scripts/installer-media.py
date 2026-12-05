@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import time
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile, mkdtemp
@@ -126,9 +127,18 @@ def read_seed(path):
         "tailscale_auth_key",
         "disk_serial",
         "wifi",
+        "discovery_only",
     }:
         raise ValueError("unknown private.json fields")
     public_key(value.get("admin_public_key"))
+    discovery = value.get("discovery_only", False)
+    if type(discovery) is not bool:
+        raise ValueError("discovery_only must be a boolean")
+    if discovery:
+        # Discovery media cannot also carry installation authority or credentials.
+        if set(value) != {"admin_public_key", "discovery_only"}:
+            raise ValueError("discovery_only permits only the administrator public key")
+        return value, hashlib.sha256(raw).hexdigest()
     public_key(value.get("frontend_oneadmin_public_key"))
     serial = value.get("disk_serial")
     if serial is not None and (
@@ -287,6 +297,88 @@ def volume_id(device):
     return volume
 
 
+def live_wired_dhcp(wired):
+    """Configure DHCP in the live runtime only."""
+    if not wired:
+        raise ValueError("live discovery requires a detected wired interface")
+    # Distinct early-sorting IDs avoid inheriting cloud-init fields and
+    # take precedence over ordinary interface-name or fallback alias IDs.
+    if any(not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", name) for name in wired):
+        raise ValueError("unsupported wired interface name")
+    config = {"network": {"version": 2, "ethernets": {
+        "00-mynebula-" + name: dhcp(100 + offset) | {
+            "renderer": "networkd", "match": {"name": name}}
+        for offset, name in enumerate(wired)
+    }}}
+    write(Path("/run/netplan/99-mynebula-live.yaml"), json.dumps(config) + "\n")
+    run("netplan", "apply")
+
+
+def ensure_live_user():
+    """Provide the documented live administrator before Subiquity creates one."""
+    try:
+        run("id", "-u", "ubuntu")
+        return
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+    # Native useradd defaults to a locked password. Never set or unlock one.
+    run("useradd", "--create-home", "--user-group", "--shell", "/bin/bash", "ubuntu")
+    rule = "ubuntu ALL=(ALL) NOPASSWD: ALL\n"
+    candidate = Path("/run/mynebula-live-sudoers")
+    write(candidate, rule, mode=0o440)
+    run("visudo", "-cf", str(candidate))
+    write(Path("/etc/sudoers.d/90-mynebula-live"), rule, mode=0o440)
+
+
+def live_discovery(public, wired):
+    """Configure the existing live SSH server, then hold Subiquity before storage."""
+    if not wired:
+        raise ValueError("live discovery requires a detected wired interface")
+    ensure_live_user()
+    # Socket activation may not yet have created ssh.service RuntimeDirectory.
+    # sshd -t must work before any listener is restarted or extra links enabled.
+    run("install", "-d", "-o", "root", "-g", "root", "-m", "0755", "/run/sshd")
+    # A live image may not yet have its default host keys. Generate missing
+    # keys only; never rotate existing keys or change the host trust policy.
+    run("ssh-keygen", "-A")
+    # The key is public and must be readable by the unprivileged sshd auth check.
+    key = Path("/run/mynebula-live-authorized-keys")
+    candidate = Path("/run/mynebula-live-sshd.conf")
+    config = (
+        "UsePAM yes\n"
+        "AllowUsers ubuntu\n"
+        "PermitRootLogin no\n"
+        "PubkeyAuthentication yes\n"
+        "AuthenticationMethods publickey\n"
+        "PasswordAuthentication no\n"
+        "KbdInteractiveAuthentication no\n"
+        "DisableForwarding yes\n"
+        "AuthorizedKeysFile " + str(key) + "\n"
+    )
+    write(key, public + "\n", mode=0o644)
+    write(candidate, config)
+    # Standalone config avoids include ordering and existing Match overrides.
+    run("/usr/sbin/sshd", "-t", "-f", str(candidate))
+    write(Path("/etc/ssh/sshd_config"), config)
+    run("systemctl", "restart", "ssh.service")
+    run("systemctl", "is-active", "--quiet", "ssh.service")
+    # Do not bring up additional wired links until key-only SSH is active.
+    live_wired_dhcp(wired)
+    print("MyNebula live LAN discovery: SSH configured; waiting for wired IPv4.",
+          flush=True)
+    # Wait for any selected physical link, not for every unplugged port.
+    # No timeout: the installer stays held even if DHCP never arrives.
+    run("/usr/lib/systemd/systemd-networkd-wait-online", "--any", "--ipv4",
+        "--timeout=0", *(f"--interface={name}:routable" for name in wired))
+    print("MyNebula live LAN discovery: wired IPv4 online; SSH key-only as ubuntu; installation held.",
+          flush=True)
+    # No resume file or remote trigger: a new explicitly approved seed and
+    # fresh boot are required. If this function exits, prepare still refuses.
+    while True:
+        time.sleep(3600)
+
+
 def prepare(path):
     device = secret_device()
     with mounted(device) as root:
@@ -294,6 +386,9 @@ def prepare(path):
             raise ValueError("this private volume has already armed an installation")
         seed, value_sha = read_seed(root / CONFIG)
     wired, wireless = network_devices()
+    if seed.get("discovery_only"):
+        live_discovery(seed["admin_public_key"], wired)
+        raise ValueError("live discovery cannot resume installation")
     if seed.get("wifi") is not None and not wireless:
         raise ValueError("Wi-Fi configured without a detected wireless device")
     rows = json.loads(
@@ -338,6 +433,8 @@ def stage():
     device = secret_device()
     with mounted(device) as root:
         seed, value_sha = read_seed(root / CONFIG)
+    if seed.get("discovery_only"):
+        raise ValueError("discovery-only media cannot provision an installed node")
     auth = seed.get("tailscale_auth_key")
     wifi = seed.get("wifi")
     if wifi is not None:
