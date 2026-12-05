@@ -1,6 +1,7 @@
 import base64
 import importlib.util
 import json
+import os
 from contextlib import nullcontext
 from pathlib import Path
 import subprocess
@@ -258,6 +259,48 @@ class RenderTests(unittest.TestCase):
                            "dhcp4-overrides": {"route-metric": 101}, "renderer": "networkd"},
             })
             run.assert_called_once_with("netplan", "apply")
+
+    @unittest.skipUnless(os.environ.get("MYNEBULA_NATIVE_NETPLAN") == "1",
+                         "native Netplan fixture enabled explicitly in CI")
+    def test_native_live_dhcp_generation(self):
+        # Netplan 1.2 split its native backend compiler from the systemd
+        # generator. No daemon reload, apply, or real network changes.
+        compiler = Path("/usr/libexec/netplan/configure")
+        if not compiler.is_file():
+            compiler = Path("/usr/libexec/netplan/generate")
+        self.assertTrue(compiler.is_file(), "native Netplan compiler required")
+        media = load_media()
+        for fallback in (False, True):
+            with self.subTest(cloud_init_fallback=fallback), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                real_write = media.write
+                if fallback:
+                    real_write(root / "etc/netplan/50-cloud-init.yaml", json.dumps({
+                        "network": {"version": 2, "ethernets": {
+                            "eno1": {"dhcp4": True,
+                                     "match": {"macaddress": "02:00:00:00:00:01"},
+                                     "set-name": "eno1"}
+                        }}
+                    }) + "\n")
+                with patch.object(media, "write", side_effect=lambda path, data:
+                                  real_write(root / path.relative_to("/"), data)), patch.object(
+                    media, "run"
+                ) as run:
+                    media.live_wired_dhcp(["eno1", "enp2s0"])
+                    run.assert_called_once_with("netplan", "apply")
+                subprocess.run([str(compiler), "--root-dir", str(root)],
+                               check=True, timeout=30)
+                output = root / "run/systemd/network"
+                files = {path.name: path.read_text() for path in output.glob("*.network")}
+                self.assertEqual(set(files), {"10-netplan-eno1.network",
+                                              "10-netplan-enp2s0.network"})
+                for name, metric in (("eno1", 100), ("enp2s0", 101)):
+                    rendered = files[f"10-netplan-{name}.network"]
+                    self.assertIn("DHCP=ipv4\n", rendered)
+                    self.assertIn(f"RouteMetric={metric}\n", rendered)
+                    self.assertIn("RequiredForOnline=no\n", rendered)
+                if fallback:
+                    self.assertIn("02:00:00:00:00:01", files["10-netplan-eno1.network"])
 
     def test_live_discovery_network_failure_precedes_ssh(self):
         media = load_media()
