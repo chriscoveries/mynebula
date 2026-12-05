@@ -48,6 +48,9 @@ with socket.socket(socket.AF_UNIX) as sock:
             print("QMP KVM:", execute("query-kvm"))
             output = Path(os.environ["RUNNER_TEMP"]) / "discovery-screen.ppm"
             execute("screendump", filename=str(output))
+        elif sys.argv[1] in ("lan-down", "lan-up", "lan2-down", "lan2-up"):
+            name, state = sys.argv[1].rsplit("-", 1)
+            execute("set_link", name=name, up=(state == "up"))
         elif sys.argv[1] == "disk-proof":
             # Pause the disposable guest before reading lifetime backend counters.
             execute("stop")
@@ -186,6 +189,42 @@ done
 # Positive controls after negative cases; verify hold remains active on both links.
 timeout 15 ssh "${ssh_opts[@]}" -p 22222 -i admin ubuntu@127.0.0.1 "$probe_primary"
 timeout 15 ssh "${ssh_opts[@]}" -p 22223 -i admin ubuntu@127.0.0.1 "$probe_secondary"
+# Simulate cable loss on each NIC in turn, from the private QMP socket.
+# Check actual guest carrier via the surviving authenticated path: a QMP
+# success alone does not prove the emulated adapter notified the guest.
+hold_probe='sudo -n test -f /run/mynebula-live-sshd.conf &&
+  systemctl is-active --quiet ssh.service &&
+  sudo -n test ! -e /run/mynebula-install.json'
+wait_probe() {
+  local port=$1 command=$2 deadline=$((SECONDS + 120))
+  while (( SECONDS < deadline )); do
+    if timeout 15 ssh -o StrictHostKeyChecking=yes "${ssh_opts[@]}" -p "$port" -i admin ubuntu@127.0.0.1 "$command" >link.log 2>&1; then
+      return 0
+    fi
+    sleep 3
+  done
+  cat link.log >&2
+  echo "Link recovery probe failed on port $port" >&2
+  return 1
+}
+exercise_link() {
+  local backend=$1 mac=$2 survivor=$3 survivor_ip=$4 restored=$5 restored_probe=$6
+  local carrier_check
+  carrier_check='for path in /sys/class/net/*; do
+    if test "$(cat "$path/address")" = "'"$mac"'"; then
+      test "$(cat "$path/carrier")" = 0; exit $?;
+    fi;
+  done; exit 1'
+  qmp "$backend-down"
+  wait_probe "$survivor" "$hold_probe"' && set -- $SSH_CONNECTION && test "$3" = '"$survivor_ip"' && ('"$carrier_check"')'
+  qmp "$backend-up"
+  wait_probe "$restored" "$restored_probe"
+  # Require carrier restoration explicitly, in addition to DHCP and SSH.
+  wait_probe "$survivor" "$hold_probe"' && ('"${carrier_check/ = 0/ = 1}"')'
+  printf 'Disposable %s %s: link loss, surviving SSH, and recovered carrier/DHCP/SSH PASS.\n' "$firmware" "$backend"
+}
+exercise_link lan 52:54:00:12:34:01 22223 10.0.3.15 22222 "$probe_primary"
+exercise_link lan2 52:54:00:12:34:02 22222 10.0.2.15 22223 "$probe_secondary"
 qmp disk-proof
 stop_vm
 for disk in target spare; do
