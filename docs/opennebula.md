@@ -43,7 +43,15 @@ python3 scripts/runner-vm-handoff.py --query --vm-id 8 --guest ci-guest \
 The native `onevm show ID --json` query must exit successfully before JSON is
 published. The VM must be ACTIVE/RUNNING with the reviewed latest open KVM
 history record and explicit VCPU/MEMORY at or above the floor. CPU scheduler
-shares are not vCPUs. Stdin supports offline fixtures and emits a null query
+shares are not vCPUs. Every supplied history record must belong to the reviewed
+VM; an earlier open record makes placement ambiguous and is refused. This is
+a conservative receipt policy, not an assertion that the API always returns
+complete history. OpenNebula 7.4.1 History.cc serializes OID, SEQ and ETIME
+(initially zero); the upstream database guide identifies the largest SEQ as
+latest: https://docs.opennebula.io/7.4/product/operation_references/opennebula_services_configuration/database/ .
+The native CLI and standard-library checks retain the same receipt schema.
+A timed-out CLI produces no receipt, even if it emitted valid JSON before
+exiting (https://docs.python.org/3/library/subprocess.html). Stdin supports offline fixtures and emits a null query
 completion timestamp. No raw templates, context, network addresses or secrets
 are emitted. Retain the receipt privately and recheck after migrations or
 resize; this is not a signed or atomic admission proof. CIFast still verifies
