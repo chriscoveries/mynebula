@@ -314,11 +314,28 @@ def live_wired_dhcp(wired):
     run("netplan", "apply")
 
 
+def ensure_live_user():
+    """Provide the documented live administrator before Subiquity creates one."""
+    try:
+        run("id", "-u", "ubuntu")
+        return
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+    # Native useradd defaults to a locked password. Never set or unlock one.
+    run("useradd", "--create-home", "--user-group", "--shell", "/bin/bash", "ubuntu")
+    rule = "ubuntu ALL=(ALL) NOPASSWD: ALL\n"
+    candidate = Path("/run/mynebula-live-sudoers")
+    write(candidate, rule, mode=0o440)
+    run("visudo", "-cf", str(candidate))
+    write(Path("/etc/sudoers.d/90-mynebula-live"), rule, mode=0o440)
+
+
 def live_discovery(public, wired):
     """Configure the existing live SSH server, then hold Subiquity before storage."""
     if not wired:
         raise ValueError("live discovery requires a detected wired interface")
-    run("id", "-u", "ubuntu")
+    ensure_live_user()
     # Socket activation may not yet have created ssh.service RuntimeDirectory.
     # sshd -t must work before any listener is restarted or extra links enabled.
     run("install", "-d", "-o", "root", "-g", "root", "-m", "0755", "/run/sshd")

@@ -357,6 +357,18 @@ class RenderTests(unittest.TestCase):
         # Only the disposable, unprivileged-network CI container may run this.
         self.assertTrue(Path("/.dockerenv").is_file() and os.geteuid() == 0)
         media = load_media()
+        # Match the actual ISO failure: ubuntu does not yet exist.
+        self.assertNotEqual(subprocess.run(["id", "-u", "ubuntu"], capture_output=True).returncode, 0)
+        media.ensure_live_user()
+        status = subprocess.run(["passwd", "-S", "ubuntu"], check=True,
+                                capture_output=True, text=True).stdout.split()
+        self.assertEqual(status[1], "L")
+        self.assertEqual(Path("/etc/sudoers.d/90-mynebula-live").stat().st_mode & 0o777, 0o440)
+        subprocess.run(["runuser", "-u", "ubuntu", "--", "sudo", "-n", "true"],
+                       check=True, timeout=10)
+        uid = subprocess.check_output(["id", "-u", "ubuntu"])
+        media.ensure_live_user()
+        self.assertEqual(subprocess.check_output(["id", "-u", "ubuntu"]), uid)
         with tempfile.TemporaryDirectory(prefix="mynebula-ssh-", dir="/run") as directory:
             root = Path(directory)
             client, wrong = (root / name for name in ("client", "wrong"))
@@ -477,6 +489,31 @@ class RenderTests(unittest.TestCase):
                                     daemon.wait(timeout=5)
             finally:
                 key_path.unlink(missing_ok=True)
+
+    def test_live_discovery_creates_missing_account_only(self):
+        media = load_media()
+        with patch.object(media, "run") as run, patch.object(media, "write") as write:
+            media.ensure_live_user()
+            run.assert_called_once_with("id", "-u", "ubuntu")
+            write.assert_not_called()
+        with patch.object(media, "run", side_effect=[
+            subprocess.CalledProcessError(1, "id"), "", ""
+        ]) as run, patch.object(media, "write") as write:
+            media.ensure_live_user()
+            self.assertEqual(run.call_args_list[1].args,
+                             ("useradd", "--create-home", "--user-group", "--shell",
+                              "/bin/bash", "ubuntu"))
+            self.assertEqual(run.call_args_list[2].args,
+                             ("visudo", "-cf", "/run/mynebula-live-sudoers"))
+            self.assertEqual(write.call_args_list[1].args[0], Path("/etc/sudoers.d/90-mynebula-live"))
+            self.assertEqual(write.call_args_list[1].kwargs, {"mode": 0o440})
+        with patch.object(media, "run", side_effect=[
+            subprocess.CalledProcessError(1, "id"), "", subprocess.CalledProcessError(1, "visudo")
+        ]), patch.object(media, "write") as write, patch.object(media, "live_wired_dhcp") as dhcp:
+            with self.assertRaises(subprocess.CalledProcessError):
+                media.live_discovery(PUBLIC_KEY, ["eno1"])
+            dhcp.assert_not_called()
+            self.assertEqual(write.call_count, 1)
 
     def test_live_discovery_authentication_precedes_network_apply(self):
         media = load_media()
