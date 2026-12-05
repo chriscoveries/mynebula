@@ -81,9 +81,17 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils mtools fdisk
-          dpkg-query -W qemu-system-x86 qemu-utils mtools fdisk
+          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils mtools fdisk acl
+          dpkg-query -W qemu-system-x86 qemu-utils mtools fdisk acl
           bash -n scripts/test-discovery-vm.sh
           bash scripts/test-discovery-vm.sh "$RUNNER_TEMP/installer/nebula-universal-AUTO-WIPES.iso"
           cd "$RUNNER_TEMP/installer"
           sha256sum --check --strict installer.sha256
+      - name: Preserve failed discovery VM screen
+        if: failure() && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: discovery-VM-failure-screen
+          path: ${{ runner.temp }}/discovery-screen.ppm
+          if-no-files-found: ignore
+          retention-days: 3
