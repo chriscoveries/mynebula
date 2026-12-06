@@ -141,8 +141,16 @@ jobs:
           systemctl --failed --no-pager
           # CI-only rootfs from signed Ubuntu APT, no extra image service.
           proof=$(mktemp -d /var/lib/mynebula-lxc-proof.XXXXXX)
-          mkdir -p "$proof/pkg" "$proof/containers/proof/rootfs"/{bin,sbin,dev,proc,sys,tmp}
+          # mktemp creates 0700; the mapped root must traverse these ancestors.
+          # Keep traversal separate from directory listing and package access.
+          chmod 0711 "$proof"
+          install -d -m 0711 "$proof/containers" "$proof/containers/proof"
+          install -d -m 0700 -o _apt -g root "$proof/pkg"
+          mkdir -p "$proof/containers/proof/rootfs"/{bin,sbin,dev,proc,sys,tmp}
           rootfs="$proof/containers/proof/rootfs"
+          # Preserve APT's download sandbox, rather than falling back to root.
+          setpriv --reuid=_apt --regid="$(id -g _apt)" --clear-groups \
+            sh -ec 'test -w "$1/pkg"; test -x "$1/pkg"' sh "$proof"
           (
             cd "$proof/pkg"
             apt-get download busybox-static
@@ -177,6 +185,12 @@ jobs:
           lxc.cgroup2.memory.max = 134217728
           lxc.cgroup2.cpu.max = 50000 100000
           CONFIG
+          chmod 0600 "$proof/containers/proof/config"
+          # Exercise real DAC under the mapped UID/GID before starting LXC.
+          # The fixture is traversable, but archives and config stay private.
+          setpriv --reuid=600100001 --regid=600100001 --clear-groups \
+            sh -ec 'test -x "$1/bin/busybox"; test ! -r "$2"; test ! -x "$2/pkg"; test ! -r "$2/containers/proof/config"' \
+            sh "$rootfs" "$proof"
           start_proof() {
             if ! timeout 60 lxc-start -P "$proof/containers" -n proof -d -l DEBUG -o "$proof/start.log"; then
               tail -n 120 "$proof/start.log" || true
