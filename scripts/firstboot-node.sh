@@ -18,6 +18,12 @@ install -d -m 0755 "$STATE" /etc/apt/keyrings
 private=false
 if [[ -e "$CONF/private-media" ]]; then
   private=true
+  # The confirmed-install path is a fresh native LXC node. Never convert an existing KVM node.
+  if [[ "$(dpkg-query -W -f='${Status}' opennebula-node-kvm 2>/dev/null || true)" == 'install ok installed' ]] ||
+     [[ -e "$STATE/one-node-done" && "$(dpkg-query -W -f='${Status}' opennebula-node-lxc 2>/dev/null || true)" != 'install ok installed' ]]; then
+    echo 'Existing node driver conflicts with native LXC; refusing in-place conversion' >&2
+    exit 1
+  fi
   trap 'unlink /run/mynebula/auth.key 2>/dev/null || true' EXIT
   if [[ ! -e "$STATE/tailscale-done" ]]; then
     python3 "$LIB/installer-media.py" stage
@@ -57,18 +63,26 @@ if ! command -v curl >/dev/null || ! command -v jq >/dev/null || ! command -v gp
 fi
 
 systemctl enable --now ssh
-printf 'vfio\nvfio-pci\n' > /etc/modules-load.d/mynebula-vfio.conf
-modprobe vfio || true; modprobe vfio-pci || true
+# Legacy per-host renderer remains KVM-only. The confirmed-install image is native LXC.
+if ! "$private"; then
+  printf 'vfio\nvfio-pci\n' > /etc/modules-load.d/mynebula-vfio.conf
+  modprobe vfio || true; modprobe vfio-pci || true
+fi
 
-# --- OpenNebula KVM node -----------------------------------------------------
+# --- OpenNebula node ---------------------------------------------------------
 if [[ ! -e "$STATE/one-node-done" ]]; then
   curl -fsSL https://downloads.opennebula.io/repo/repo2.key | gpg --dearmor --yes -o /etc/apt/keyrings/opennebula.gpg
   chmod 0644 /etc/apt/keyrings/opennebula.gpg
   echo "deb [signed-by=/etc/apt/keyrings/opennebula.gpg,0B2D385C7C9304B11A0367B905A05927906DC27C] https://downloads.opennebula.io/repo/7.4.1/Ubuntu/${ONE_UBUNTU} stable opennebula" \
     > /etc/apt/sources.list.d/opennebula.list
   apt-get update -q
-  apt-get install -y -q "opennebula-node-kvm=7.4.1-1" unattended-upgrades needrestart
-  systemctl restart libvirtd 2>/dev/null || systemctl restart virtqemud
+  if "$private"; then
+    # Fail rather than remove packages or silently select a different release.
+    apt-get --no-remove install -y -q "opennebula-node-lxc=7.4.1-1" unattended-upgrades needrestart
+  else
+    apt-get install -y -q "opennebula-node-kvm=7.4.1-1" unattended-upgrades needrestart
+    systemctl restart libvirtd 2>/dev/null || systemctl restart virtqemud
+  fi
   touch "$STATE/one-node-done"
 fi
 if [[ -s "$CONF/frontend-oneadmin.pub" ]]; then
@@ -83,7 +97,7 @@ fi
 if "$private"; then
   test -s "$CONF/frontend-oneadmin.pub"
   if [[ ! -e "$STATE/host-policy-done" ]]; then
-    /usr/local/sbin/mynebula-apply-host-policy.sh
+    /usr/local/sbin/mynebula-apply-host-policy.sh --native-lxc
     touch "$STATE/host-policy-done"
   fi
 fi

@@ -4,6 +4,13 @@
 set -eu
 log(){ echo "apply-host-policy: $*"; }
 is_laptop(){ grep -qxF Battery /sys/class/power_supply/*/type 2>/dev/null; }
+# The new confirmed-install path skips VM-specific KSM setup.
+native_lxc=false
+case "${1:-}" in
+  --native-lxc) native_lxc=true ;;
+  "") ;;
+  *) echo 'Usage: apply-host-policy.sh [--native-lxc]' >&2; exit 2 ;;
+esac
 # Per-host overrides (e.g. CPU_CAP_W=20); laptop defaults below still apply when unset
 [ -f /etc/mynebula/host.env ] && . /etc/mynebula/host.env
 
@@ -70,7 +77,8 @@ fi
 echo 'SUBSYSTEM=="powercap", ACTION=="add", RUN+="/bin/chmod 0444 /sys%p/energy_uj"' > /etc/udev/rules.d/60-rapl-readable.rules
 chmod 0444 /sys/class/powercap/intel-rapl*/energy_uj /sys/class/powercap/intel-rapl*/intel-rapl*/energy_uj 2>/dev/null || true
 
-# 3. KSM: laptops get the slowed scan (quiet wins over dedupe speed); other hosts keep the scan-time advisor
+# 3. KSM is legacy KVM policy; do not enable it on a fresh native LXC host.
+if ! "$native_lxc"; then
 if is_laptop; then
   cat > /etc/tmpfiles.d/mynebula-ksm.conf <<'K'
 w /sys/kernel/mm/ksm/run - - - - 1
@@ -91,6 +99,7 @@ K
 fi
 systemd-tmpfiles --create /etc/tmpfiles.d/mynebula-ksm.conf || log "KSM advisor unsupported by this kernel (needs 6.9+)"
 log "KSM: run=$(cat /sys/kernel/mm/ksm/run) advisor=$(cat /sys/kernel/mm/ksm/advisor_mode 2>/dev/null || echo n/a)"
+fi
 
 # 4. Frontend name over the tailnet (FRONTEND_NAME / FRONTEND_TS_IP)
 if [ -n "${FRONTEND_TS_IP:-}" ]; then

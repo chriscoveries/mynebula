@@ -1,5 +1,7 @@
 # LXC host VM runbook
 
+> Legacy recovery guide for existing KVM-hosted LXC deployments, including 7550. New 7551 uses direct bare-metal OpenNebula LXC. Do not delete or migrate existing workloads until the pilot is qualified.
+
 The LXC host VM puts trusted Linux services in LXC containers on a KVM node. `opennebula-node-lxc` conflicts with `opennebula-node-kvm`, so LXC runs inside one OpenNebula-managed KVM VM. That VM is enrolled as a second OpenNebula host in its **own cluster**.
 
 First built 2026-11-23 on nebula-7550 as `lxc-7550`.
