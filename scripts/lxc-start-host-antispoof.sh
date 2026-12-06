@@ -1,5 +1,5 @@
 #!/bin/bash
-# lxc.hook.start-host (admin RAW on CI templates): install this container's tenant antispoof
+# lxc.hook.start-host, selected by the admin LXC profile ci_runner (LXC_PROFILES on CI templates): install this container's tenant antispoof
 # accept before its init runs, so the guest's first packets are not dropped while waiting
 # for tenant-antispoof.timer (15 s). Never fails the start; the timer remains the backstop.
 set -u
