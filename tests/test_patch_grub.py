@@ -38,14 +38,12 @@ class GrubTests(unittest.TestCase):
         self.assertIn("set default=mynebula-local\n", defaults)
         self.assertIn("set timeout=10\n", defaults)
         self.assertIn("unset fallback\n", defaults)
-        self.assertIn('chainloader "($installed)/EFI/ubuntu/shimx64.efi"', existing)
         self.assertIn("for boot_dir in /boot/grub /grub; do", existing)
         self.assertIn(
             'search --no-floppy --file --set=installed "$boot_dir/grubenv"', existing
         )
         self.assertIn('configfile "$boot_dir/grub.cfg"', existing)
         self.assertIn('"$installed" != "$installer_root"', existing)
-        self.assertIn('"$installed" != "$root"', existing)
         self.assertIn("set timeout=-1", existing)
         self.assertNotIn("/casper", existing)
         self.assertIn(
@@ -53,6 +51,16 @@ class GrubTests(unittest.TestCase):
         )
 
         efi, bios = existing.split("    else\n", 1)
+        esp_loader = 'configfile "($installed)/EFI/ubuntu/grub.cfg"'
+        esp_search, efi_return = efi.split(esp_loader, 1)
+        self.assertIn(
+            "search --no-floppy --file --set=installed /EFI/ubuntu/grub.cfg",
+            esp_search,
+        )
+        self.assertIn('"$installed" != "$installer_root"', esp_search)
+        self.assertNotIn("chainloader", efi)
+        self.assertIn("set root=$installer_root", efi_return)
+        self.assertIn("set prefix=$installer_prefix", efi_return)
         search, loader = bios.split(
             'search --no-floppy --file --set=installed "$boot_dir/grubenv"', 1
         )

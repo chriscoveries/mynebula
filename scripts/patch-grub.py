@@ -16,21 +16,21 @@ set timeout=10
 unset fallback
 
 menuentry 'Boot existing disk' --id mynebula-local {
+    set installer_root=$root
+    set installer_prefix=$prefix
     unset installed
     if [ "$grub_platform" = efi ]; then
-        if search --no-floppy --file --set=installed /EFI/ubuntu/shimx64.efi; then
-            if [ "$installed" != "$root" ]; then
-                if chainloader "($installed)/EFI/ubuntu/shimx64.efi"; then
-                    boot
-                fi
+        if search --no-floppy --file --set=installed /EFI/ubuntu/grub.cfg; then
+            if [ "$installed" != "$installer_root" ]; then
+                configfile "($installed)/EFI/ubuntu/grub.cfg"
+                set root=$installer_root
+                set prefix=$installer_prefix
             fi
         fi
     else
         insmod part_gpt
         insmod part_msdos
         insmod ext2
-        set installer_root=$root
-        set installer_prefix=$prefix
         for boot_dir in /boot/grub /grub; do
             unset installed
             if search --no-floppy --file --set=installed "$boot_dir/grubenv"; then
