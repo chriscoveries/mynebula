@@ -2,13 +2,14 @@
 
 ## Most important: physical disk destruction
 
-The universal image defaults to booting an existing Ubuntu installation. Its install entry starts Subiquity with `autoinstall`, and MyNebula requires an exact `disk_serial` in the private file and a typed `ERASE <serial>` on the local console before enabling storage changes. The console displays the model, size, serial and path of the matched disk before the operator selects and confirms it. An empty, missing or already marked private volume refuses before storage selection. No automated agent may run the image against real disks without explicit approval.
+The universal image defaults to booting an existing Ubuntu installation. Its install entry starts Subiquity with `autoinstall`, and MyNebula requires an exact local disk identity and a typed `ERASE <serial>` on the local console before enabling storage changes. The console displays the model, size, serial and path of the matched disk before the operator selects and confirms it. An empty, missing or ambiguous private volume refuses before storage selection. No automated agent may run the image against real disks without explicit approval.
 
 ## Credential handling
 
 - Git: public docs and generic scripts only. Never commit a password, private key, Tailscale auth key, full rendered ISO/config or backups that contain them.
-- Populate the writable FAT partition after verifying and writing the universal ISO. Keep the one-use tagged Tailscale key and optional Wi-Fi passphrase in its private file. The universal image, generated autoinstall document and build artifact contain neither credential.
-- The node reads the key from a root-only file in `/run`. After a verified tagged join, it overwrites and removes the private file on the matched volume. Flash wear leveling can retain old blocks. Keep custody of the stick and use a one-use key. The installed node keeps its mode 0600 Netplan configuration for later Wi-Fi connections.
+- Seed the private FAT volume after verifying the universal ISO. Store the reusable tagged auth key with preapproval disabled and the optional Wi-Fi passphrase there. Runtime mounts the volume read-only. Keep custody of the stick and revoke its reusable key if lost.
+- Firstboot reads the auth key from a root-only file in `/run` and removes that installed-system copy after the join attempt. The persistent Netplan configuration is mode 0600.
+- Tailnet device approval is independent of disk confirmation. The frontend reads the authoritative device authorization and pins the ED25519 host key from the physical console before its readiness SSH step. Keep its separate read-only API credential and operator approval records on the frontend.
 - Restrict SSH to keys. Keep emergency console access and a local recovery password.
 - Keep a known working management network and out-of-band path for NIC bridge, firewall, firmware and VFIO work.
 - Audit cloud-init logs for accidental credentials before collecting reports; avoid pasting unredacted outputs.

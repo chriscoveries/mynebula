@@ -1,5 +1,10 @@
 # MyNebula agent operating instructions
 
+The confirmed-install USB pilot provisions fresh Ubuntu 26.04 nodes with
+OpenNebula's native LXC driver. Its current media, approval and disposable
+proof contract is in [the installer runbook](docs/installer.md). The KVM
+instructions below describe the legacy path for existing configurations.
+
 This repo is the authoritative plan for preparing Ubuntu 26.10 KVM hypervisors, then enrolling them into an OpenNebula 7.4 frontend hosted separately on `webclip`. The user wants docs first, compact auditable scripts, and the actual server work handed off to a separate agent.
 
 ## Operating contract

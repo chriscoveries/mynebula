@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # MyNebula first boot (run by mynebula-firstboot.service).
-# Provision the node, verify enrollment and consume its private setup file.
+# Provision the node and request a per-device tailnet approval.
 set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive
 [[ "$EUID" -eq 0 ]] || { echo 'First boot requires root' >&2; exit 1; }
@@ -25,7 +25,7 @@ if [[ -e "$CONF/private-media" ]]; then
     exit 1
   fi
   trap 'unlink /run/mynebula/auth.key 2>/dev/null || true' EXIT
-  if [[ ! -e "$STATE/tailscale-done" ]]; then
+  if [[ ! -e "$STATE/tailscale-join-attempted" ]]; then
     python3 "$LIB/installer-media.py" stage
   fi
   if [[ -s /etc/netplan/70-mynebula-wifi.yaml && ! -e "$STATE/wifi-ready" ]]; then
@@ -47,6 +47,19 @@ if [[ "$(hostname)" == nebula-node ]]; then
   sed -i "s/\bnebula-node\b/$H/g" /etc/hosts
 fi
 echo "MyNebula firstboot start: $(date -u +%FT%TZ)"
+
+if "$private"; then
+  ssh-keygen -A >/dev/null
+  read -r _ fingerprint _ < <(ssh-keygen -l -E sha256 -f /etc/ssh/ssh_host_ed25519_key.pub)
+  [[ $fingerprint =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]]
+  install -d -m 0755 /run/issue.d
+  banner=$(mktemp /run/issue.d/.mynebula.XXXXXXXX)
+  printf 'MyNebula %s\nSSH host key (ED25519): %s\nMatch this fingerprint before approving enrollment.\n\n' \
+    "$(hostname)" "$fingerprint" > "$banner"
+  chmod 0644 "$banner"
+  mv -T -- "$banner" /run/issue.d/50-mynebula.issue
+  agetty --reload >/dev/null 2>&1 || true
+fi
 
 network_ready=false
 for _ in $(seq 1 30); do
@@ -96,7 +109,7 @@ ensure_lxcfs() {
        timeout 5 grep -q '^MemTotal:' /var/lib/lxcfs/proc/meminfo; then
       return 0
     fi
-    sleep 1
+    if (( attempt < 15 )); then sleep 1; fi
   done
   systemctl status lxcfs.service --no-pager --full || true
   return 1
@@ -122,7 +135,7 @@ if "$private"; then
 fi
 
 # --- Tailscale --------------------------------------------------------------
-if [[ ! -e "$STATE/tailscale-done" ]]; then
+if [[ ! -e "$STATE/tailscale-installed" ]]; then
   curl -fsSL "https://pkgs.tailscale.com/stable/ubuntu/${CODENAME}.noarmor.gpg" \
     -o /usr/share/keyrings/tailscale-archive-keyring.gpg
   curl -fsSL "https://pkgs.tailscale.com/stable/ubuntu/${CODENAME}.tailscale-keyring.list" \
@@ -130,40 +143,46 @@ if [[ ! -e "$STATE/tailscale-done" ]]; then
   apt-get update -q
   apt-get install -y -q tailscale
   systemctl enable --now tailscaled
-  auth="$CONF/tailscale-auth.key"
-  if "$private"; then
-    auth=/run/mynebula/auth.key
+  touch "$STATE/tailscale-installed"
+fi
+status=$(timeout 10 tailscale status --json) || true
+state=$(jq -er '.BackendState | strings' <<<"$status")
+if "$private"; then
+  if [[ $state == NeedsLogin && ! -e "$STATE/tailscale-join-attempted" && -s /run/mynebula/auth.key ]]; then
+    # A reboot or lost response must not resubmit a reusable key.
+    touch "$STATE/tailscale-join-attempted"
+    tailscale up --auth-key=file:/run/mynebula/auth.key --hostname="$(hostname)" \
+      --advertise-tags="$TAG" --accept-dns=false --ssh=false --timeout=30s >/dev/null 2>&1 || true
+    status=$(timeout 10 tailscale status --json) || true
+    state=$(jq -er '.BackendState | strings' <<<"$status")
   fi
-  if tailscale status --json | jq -e --arg tag "$TAG" '
-      .BackendState == "Running" and ((.Self.Tags // []) | index($tag) != null)
-    ' >/dev/null; then
-    :
-  elif [[ -s "$auth" ]]; then
-    tailscale up --auth-key="file:$auth" --hostname="$(hostname)" \
-      --advertise-tags="$TAG" --accept-dns=false --ssh=false --timeout=60s
-    tailscale status --json | jq -e --arg tag "$TAG" '
-      .BackendState == "Running" and ((.Self.Tags // []) | index($tag) != null)
-    ' >/dev/null
-  elif "$private"; then
+  if [[ $state == NeedsMachineAuth ]]; then
+    touch "$STATE/tailscale-join-attempted" "$STATE/tailscale-pending-seen"
     /usr/local/sbin/mynebula-verify-node.sh --pending --report "$STATE/verification.json"
-    echo 'MyNebula local provisioning verified. Tagged enrollment is pending.'
+    echo 'MyNebula local provisioning verified. Tailnet device approval is pending.'
     exit 0
-  else
-    echo 'No Tailscale key on this node: run "tailscale up" by hand' >&2
+  fi
+  if [[ $state != Running || ! -e "$STATE/tailscale-join-attempted" ]]; then
+    echo 'The tailnet device is unavailable. Inspect Tailscale status locally.' >&2
     exit 1
   fi
-  touch "$STATE/tailscale-done"
-fi
-if "$private" && [[ ! -e "$STATE/private-media-consumed" ]]; then
-  python3 "$LIB/installer-media.py" consume
-fi
-
-if "$private"; then
   /usr/local/sbin/mynebula-verify-node.sh --report "$STATE/verification.json"
   touch "$STATE/enrollment-verified"
 else
+  if [[ $state != Running ]]; then
+    auth="$CONF/tailscale-auth.key"
+    if [[ ! -s "$auth" ]]; then
+      echo 'No Tailscale key on this node: run "tailscale up" by hand' >&2
+      exit 1
+    fi
+    tailscale up --auth-key="file:$auth" --hostname="$(hostname)" \
+      --advertise-tags="$TAG" --accept-dns=false --ssh=false --timeout=60s
+  fi
+  tailscale status --json | jq -e --arg tag "$TAG" '
+      .BackendState == "Running" and ((.Self.Tags // []) | index($tag) != null)
+    ' >/dev/null
   if [[ -e "$CONF/tailscale-auth.key" ]]; then
-    shred -u "$CONF/tailscale-auth.key"
+    unlink "$CONF/tailscale-auth.key"
   fi
   runuser -u oneadmin -- virsh -c qemu:///system list --all >/dev/null
   touch "$STATE/firstboot-complete"

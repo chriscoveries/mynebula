@@ -2,7 +2,7 @@ name: Universal 26.04 installer
 
 on:
   push:
-    branches: [sol/universal-26.04-node]
+    branches: [sol/universal-26.04-node, sol/reusable-usb-enrollment]
   pull_request:
     # pull_request filters match the base branch; include the safety stack
     # so its exact-head ISO can be qualified without retargeting or merging.

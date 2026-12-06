@@ -1,12 +1,20 @@
 """Offline native LXC pilot enrollment contracts; no live SSH, tailnet or frontend."""
+import base64
+from contextlib import nullcontext
+import hashlib
 import importlib.util
+from io import BytesIO
+from ipaddress import IPv4Address
 import json
 import os
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+
+from test_render import PUBLIC_KEY
 
 spec = importlib.util.spec_from_file_location("register", Path(__file__).resolve().parents[1] / "scripts/frontend-autoregister.py")
 register = importlib.util.module_from_spec(spec)
@@ -14,32 +22,91 @@ spec.loader.exec_module(register)
 
 class NativeLxcEnrollment(unittest.TestCase):
     def test_report_requires_lxc_and_verified_host_key(self):
-        report = dict(verified=True, lxc=True, driver="lxc", oneadmin=True,
-                      tagged_tailnet=True, private_media_consumed=True, update_policy=True,
-                      ubuntu="26.04", opennebula="7.4.1-1")
-        peer = {"Tags": [register.TAG]}
-        with patch.object(register, "run", return_value=SimpleNamespace(returncode=0, stdout=json.dumps(report))) as run:
-            self.assertTrue(register.verified(peer, "nebula-123456789abc.test"))
-            self.assertIn("StrictHostKeyChecking=yes", run.call_args.args[0])
-        report.update(driver="kvm", kvm=True)
-        with patch.object(register, "run", return_value=SimpleNamespace(returncode=0, stdout=json.dumps(report))):
-            self.assertFalse(register.verified(peer, "nebula-123456789abc.test"))
+        report = dict(local_verified=True, lxc=True, driver="lxc", oneadmin=True,
+                      update_policy=True, ubuntu="26.04", opennebula="7.4.1-1")
+        name = "nebula-123456789abc.test"
+        address = str(IPv4Address(3221225985))  # documentation address
+        with TemporaryDirectory() as directory:
+            with patch.object(register, "TemporaryDirectory", return_value=nullcontext(directory)):
+                with patch.object(register, "run", return_value=SimpleNamespace(
+                    returncode=0, stdout=json.dumps(report)
+                )) as run:
+                    self.assertTrue(register.verified(name, address, PUBLIC_KEY))
+                    options = run.call_args.args[0]
+                    self.assertIn("StrictHostKeyChecking=yes", options)
+                    self.assertIn(f"HostKeyAlias={name}", options)
+                    self.assertIn(f"HostName={address}", options)
+                    self.assertEqual((Path(directory) / "known_hosts").read_text(),
+                                     f"{name} {PUBLIC_KEY}\n")
+                report.update(driver="kvm")
+                with patch.object(register, "run", return_value=SimpleNamespace(
+                    returncode=0, stdout=json.dumps(report)
+                )):
+                    self.assertFalse(register.verified(name, address, PUBLIC_KEY))
+
+    def test_wrong_console_fingerprint_refuses(self):
+        address = str(IPv4Address(3221225985))
+        key = base64.b64decode(PUBLIC_KEY.split()[1])
+        expected = "SHA256:" + base64.b64encode(hashlib.sha256(key).digest()).decode().rstrip("=")
+        with patch.object(register, "run", return_value=SimpleNamespace(
+            returncode=0, stdout=f"{address} {PUBLIC_KEY}\n"
+        )):
+            self.assertEqual(register.scanned_key(address, expected), PUBLIC_KEY)
+            wrong = expected[:-1] + ("A" if expected[-1] != "A" else "B")
+            with self.assertRaisesRegex(register.Refused, "host-key-mismatch"):
+                register.scanned_key(address, wrong)
+
+    def test_fresh_tailnet_result_holds_deauthorized_or_unverified_devices(self):
+        node = "nebula-123456789abc"
+        record = {"node": node, "node_id": "test-node", "state": "approved"}
+        args = SimpleNamespace(only_node=node, approved_record=None, device_token_file=None)
+        response = json.dumps({"nodeId": "test-node", "hostname": node, "authorized": False})
+        opener = SimpleNamespace(open=lambda _request, timeout: nullcontext(BytesIO(response.encode())))
+        with (
+            patch.object(register, "approval", return_value=record),
+            patch.object(register, "read_private", return_value=b"not-a-real-auth-token"),
+            patch.object(register.urllib.request, "build_opener", return_value=opener),
+            patch.object(register, "run") as run,
+        ):
+            with self.assertRaisesRegex(register.Refused, "device-not-approved"):
+                register.reconcile(args)
+            run.assert_not_called()
+        with (
+            patch.object(register, "approval", return_value=record),
+            patch.object(register, "read_private", side_effect=FileNotFoundError),
+            patch.object(register, "run") as run,
+        ):
+            with self.assertRaisesRegex(register.Refused, "authorization-unverified"):
+                register.reconcile(args)
+            run.assert_not_called()
 
     def test_existing_kvm_refused_and_monitored_lxc_required(self):
         name = "nebula-123456789abc"
         dns = name + ".test"
-        status = {"Peer": {"one": {"HostName": name, "DNSName": dns, "Tags": [register.TAG], "Online": True, "OS": "linux"}}}
+        address = str(IPv4Address(3221225985))
         row = {"NAME": dns, "CLUSTER_ID": 1, "IM_MAD": "kvm", "VM_MAD": "kvm", "STATE": 2}
         cluster = {"NAME": name, "ID": 1}
+
         def pool(command, _):
             return [row] if command == "onehost" else [cluster]
-        with patch("sys.argv", ["register", "--only-node", name]), patch.object(register, "pool", side_effect=pool), patch.object(register, "run", return_value=SimpleNamespace(stdout=json.dumps(status))), patch.object(register, "verified", return_value=True):
-            with self.assertRaisesRegex(ValueError, "refusing conversion"):
-                register.main()
+
+        args = SimpleNamespace(only_node=name, approved_record=None, device_token_file=None)
+        with (
+            patch.object(register, "approval", return_value={"fingerprint": "fixture"}),
+            patch.object(register, "live_device"),
+            patch.object(register, "peer_address", return_value=(dns, address)),
+            patch.object(register, "scanned_key", return_value=PUBLIC_KEY),
+            patch.object(register, "pool", side_effect=pool),
+            patch.object(register, "verified", return_value=True),
+            patch.object(register, "run") as run,
+        ):
+            with self.assertRaisesRegex(register.Refused, "existing-host-driver-differs"):
+                register.reconcile(args)
             row.update(IM_MAD="lxc", VM_MAD="lxc", STATE=1)
-            self.assertEqual(register.main(), 1)
+            self.assertEqual(register.reconcile(args), 1)
             row["STATE"] = 2
-            self.assertEqual(register.main(), 0)
+            self.assertEqual(register.reconcile(args), 0)
+            run.assert_not_called()
 
     def test_requires_explicit_node(self):
         with patch("sys.argv", ["register"]), patch.object(register, "run") as run:
@@ -81,7 +148,7 @@ sleep() { :; }
 '''
                     result = subprocess.run(
                         ["bash", "-euo", "pipefail", "-c", mocks + "\n" + function + "\n" + name],
-                        env={**os.environ, "scenario": scenario}, capture_output=True, text=True,
+                        env={**os.environ, "scenario": scenario}, check=False, capture_output=True, text=True,
                     )
                     self.assertEqual(result.returncode, expected, result.stderr)
 

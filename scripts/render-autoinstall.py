@@ -52,10 +52,9 @@ def universal_config() -> dict:
             "install -d -m 0755 /target/etc/needrestart/conf.d",
             "install -m 0644 /cdrom/mynebula/99-mynebula.conf /target/etc/needrestart/conf.d/",
             "install -o root -g root -m 0440 /cdrom/mynebula/90-mynebula-admin /target/etc/sudoers.d/",
-            "touch /target/etc/mynebula/private-media",
+            "python3 /cdrom/mynebula/installer-media.py bind-installed",
             "systemctl --root=/target enable mynebula-firstboot.service",
             "bash /cdrom/mynebula/verify-installer-units.sh /target",
-            "python3 /cdrom/mynebula/installer-media.py mark-installed",
         ],
         "shutdown": "reboot",
     }}

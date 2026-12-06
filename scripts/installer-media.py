@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Select a safe install target and consume the private MyNebula partition."""
+"""Confirm a safe install target and read the reusable MyNebula seed."""
 
 from array import array
 from contextlib import contextmanager
@@ -19,10 +19,8 @@ from tempfile import NamedTemporaryFile, mkdtemp
 
 LABEL = "MYNEBCFG"
 CONFIG = "private.json"
-INSTALLED_MARK = "install-complete"
 INSTALL_ID = Path("/run/mynebula-install.json")
 RUNTIME = Path("/run/mynebula")
-STATE = Path("/var/lib/mynebula")
 INSTALLED = Path("/etc/mynebula")
 KEY = re.compile(r"(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+) [A-Za-z0-9+/=]+")
 SERIAL = re.compile(r"[A-Za-z0-9_.:+@-]{4,128}")
@@ -50,8 +48,7 @@ def secret_device():
 
 
 @contextmanager
-def mounted(device, *, writable=False):
-    options = "rw" if writable else "ro"
+def mounted(device):
     path = Path(mkdtemp(prefix="mynebula-", dir="/run"))
     try:
         run(
@@ -59,7 +56,7 @@ def mounted(device, *, writable=False):
             "-t",
             "vfat",
             "-o",
-            options + ",nodev,nosuid,noexec,uid=0,gid=0,fmask=0177,dmask=0077",
+            "ro,nodev,nosuid,noexec,uid=0,gid=0,fmask=0177,dmask=0077",
             device,
             path,
         )
@@ -145,7 +142,7 @@ def read_seed(path):
         not isinstance(auth, str)
         or not re.fullmatch(r"tskey-auth-[A-Za-z0-9_-]+", auth)
     ):
-        raise ValueError("invalid one-use tagged Tailscale key")
+        raise ValueError("invalid tagged Tailscale key")
     wifi = value.get("wifi")
     if wifi is not None:
         if not isinstance(wifi, dict) or set(wifi) != {"ssid", "psk"}:
@@ -180,8 +177,8 @@ def descendants(row):
 
 
 def install_target(rows, private, serial, live_media):
-    if not isinstance(serial, str) or not SERIAL.fullmatch(serial):
-        raise ValueError("installation requires an approved exact disk_serial")
+    if serial is not None and (not isinstance(serial, str) or not SERIAL.fullmatch(serial)):
+        raise ValueError("expected an exact disk_serial")
     candidates = []
     for row in rows:
         if row["type"] != "disk" or row["ro"] or row["rm"] or row["tran"] == "usb":
@@ -199,13 +196,14 @@ def install_target(rows, private, serial, live_media):
             re.fullmatch(r"usb\d+", part) for part in sysfs.parts
         ):
             continue
-        if info.get("ID_SERIAL") == serial:
+        if serial is None or info.get("ID_SERIAL") == serial:
             candidates.append((row, sysfs, info))
     if not candidates:
         raise ValueError("no eligible disk matches the approved ID_SERIAL")
     if len(candidates) != 1:
         raise ValueError("installation disk is ambiguous; supply a unique ID_SERIAL")
     row, sysfs, info = candidates[0]
+    serial = info.get("ID_SERIAL", "")
     size, disk = row["size"], row["path"]
     model = (row.get("model") or info.get("ID_MODEL") or "").strip()
     if not model and (sysfs / "device/driver").resolve().name == "virtio_blk":
@@ -214,6 +212,7 @@ def install_target(rows, private, serial, live_media):
     if (
         type(size) is not int
         or size <= 0
+        or not SERIAL.fullmatch(serial)
         or not re.fullmatch(r"/dev/[a-zA-Z0-9_.-]+", disk)
         or not re.fullmatch(r"[ -~]{1,128}", model)
         or not re.fullmatch(r"[0-9]+:[0-9]+", device_number)
@@ -358,8 +357,6 @@ def install_seed():
     device = secret_device()
     uuid = volume_id(device)
     with mounted(device) as root:
-        if (root / INSTALLED_MARK).exists():
-            raise ValueError("this private volume has already armed an installation")
         seed, value_sha = read_seed(root / CONFIG)
     return device, uuid, seed, value_sha
 
@@ -405,8 +402,6 @@ def prepare(path):
     if INSTALL_REQUEST not in Path("/proc/cmdline").read_text().split():
         raise ValueError("select the MyNebula install entry at the boot menu")
     device, uuid, seed, value_sha = install_seed()
-    if seed.get("wifi") is not None and not network_devices()[1]:
-        raise ValueError("Wi-Fi configured without a detected wireless device")
     selected = target_snapshot(device, seed.get("disk_serial"))
     with install_console() as (source, output):
         confirm_target(selected, source, output)
@@ -432,29 +427,24 @@ def prepare(path):
     write(INSTALL_ID, json.dumps({"uuid": uuid, "sha256": value_sha}))
 
 
-def mark_installed():
+def bind_installed(target):
     expected = json.loads(INSTALL_ID.read_text())
-    device = secret_device()
-    if volume_id(device) != expected["uuid"]:
-        raise ValueError("private volume changed during installation")
-    with mounted(device, writable=True) as root:
-        raw = seed_file(root / CONFIG)
-        if hashlib.sha256(raw).hexdigest() != expected["sha256"]:
-            raise ValueError("private file changed during installation")
-        (root / INSTALLED_MARK).touch(exist_ok=False)
+    _, uuid, _, value_sha = install_seed()
+    if expected != {"uuid": uuid, "sha256": value_sha}:
+        raise ValueError("private seed changed during installation")
+    write(target / "etc/mynebula/private-media", json.dumps(expected) + "\n")
 
 
 def stage():
-    device = secret_device()
-    with mounted(device) as root:
-        seed, value_sha = read_seed(root / CONFIG)
+    expected = json.loads((INSTALLED / "private-media").read_text())
+    _, uuid, seed, value_sha = install_seed()
+    if expected != {"uuid": uuid, "sha256": value_sha}:
+        raise ValueError("private seed differs from the confirmed installation")
     auth = seed.get("tailscale_auth_key")
     wifi = seed.get("wifi")
-    if wifi is not None:
+    _, wireless = network_devices()
+    if wifi is not None and wireless:
         ssid, psk = wifi["ssid"], wifi["psk"]
-        _, wireless = network_devices()
-        if not wireless:
-            raise ValueError("Wi-Fi configured without a detected wireless device")
         settings = {
             "network": {
                 "version": 2,
@@ -473,29 +463,6 @@ def stage():
     RUNTIME.mkdir(mode=0o700, exist_ok=True)
     if auth is not None:
         write(RUNTIME / "auth.key", auth + "\n")
-    write(
-        STATE / "private-media.json",
-        json.dumps({"uuid": volume_id(device), "sha256": value_sha}),
-    )
-
-
-def consume():
-    expected = json.loads((STATE / "private-media.json").read_text())
-    device = secret_device()
-    if volume_id(device) != expected["uuid"]:
-        raise ValueError("private volume changed since enrollment")
-    with mounted(device, writable=True) as root:
-        secret = root / CONFIG
-        try:
-            raw = seed_file(secret)
-        except FileNotFoundError:
-            pass
-        else:
-            if hashlib.sha256(raw).hexdigest() != expected["sha256"]:
-                raise ValueError("private file changed since enrollment")
-            run("shred", "--iterations=1", "--zero", "--remove", str(secret))
-    write(STATE / "private-media-consumed", "verified\n")
-    (STATE / "private-media.json").unlink(missing_ok=True)
 
 
 def stop_before_install():
@@ -537,13 +504,11 @@ def main():
                 prepare(Path("/autoinstall.yaml"))
             case ["stage"]:
                 stage()
-            case ["mark-installed"]:
-                mark_installed()
-            case ["consume"]:
-                consume()
+            case ["bind-installed"]:
+                bind_installed(Path("/target"))
             case _:
                 raise ValueError(
-                    "usage: installer-media.py prepare|mark-installed|stage|consume"
+                    "usage: installer-media.py prepare|bind-installed|stage"
                 )
     except (ValueError, OSError, termios.error, subprocess.CalledProcessError) as error:
         print(f"MyNebula media: {error}", file=sys.stderr)

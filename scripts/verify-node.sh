@@ -60,14 +60,14 @@ check 'Tailscale daemon active' systemctl is-active --quiet tailscaled
 tailscale_state=enrolled
 if "$pending"; then
   tailscale_state=pending
-  check 'Private media staged for enrollment' test -f /var/lib/mynebula/private-media.json
+  check 'Pending device recorded' test -f /var/lib/mynebula/tailscale-pending-seen
 else
   check 'Tagged Tailscale enrollment' bash -o pipefail -c '
     tailscale status --json | jq -e '\''
       .BackendState == "Running" and ((.Self.Tags // []) | index("tag:nebula-node") != null)
     '\''
   '
-  check 'Private file consumed' test -f /var/lib/mynebula/private-media-consumed
+  check 'Installer submitted the join' test -f /var/lib/mynebula/tailscale-join-attempted
 fi
 update_policy() {
   local config origins package
@@ -110,7 +110,7 @@ if [[ -n "$report" ]]; then
     ($tailscale == "enrolled") as $enrolled |
     {verified: $enrolled, local_verified: true, tailscale: $tailscale,
      ubuntu: $os, opennebula: $pkg, battery: $battery,
-     driver: "lxc", lxc: true, oneadmin: true, tagged_tailnet: $enrolled, private_media_consumed: $enrolled,
+     driver: "lxc", lxc: true, oneadmin: true, tagged_tailnet: $enrolled,
      update_policy: true}
   ' >"$temp"
   chmod 0644 "$temp"

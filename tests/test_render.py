@@ -71,11 +71,11 @@ class RenderTests(unittest.TestCase):
         self.assertNotIn("user-data", config)
         self.assertNotIn("authorized-keys", config["ssh"])
         self.assertFalse(config["ssh"]["allow-pw"])
-        self.assertIn("python3 /cdrom/mynebula/installer-media.py mark-installed", config["late-commands"])
+        self.assertIn("python3 /cdrom/mynebula/installer-media.py bind-installed", config["late-commands"])
         commands = config["late-commands"]
         verify = commands.index("bash /cdrom/mynebula/verify-installer-units.sh /target")
         self.assertLess(commands.index("systemctl --root=/target enable mynebula-firstboot.service"), verify)
-        self.assertLess(verify, commands.index("python3 /cdrom/mynebula/installer-media.py mark-installed"))
+        self.assertLess(commands.index("python3 /cdrom/mynebula/installer-media.py bind-installed"), verify)
         self.assertTrue(any("90-mynebula-admin" in command and "0440" in command for command in commands))
 
     def test_hardware_hostname_uses_permanent_mac_then_dmi(self):
@@ -104,7 +104,7 @@ class RenderTests(unittest.TestCase):
 
     def test_local_firstboot_precedes_enrollment_and_pending_does_not_gate_resume(self):
         script = (ROOT / "scripts/firstboot-node.sh").read_text()
-        enrollment = script.index("if tailscale status --json")
+        enrollment = script.index("# --- Tailscale")
         for local in (
             'apt-get --no-remove install -y -q "opennebula-node-lxc=7.4.1-1"',
             'chown oneadmin:oneadmin /var/lib/one/.ssh/authorized_keys',
@@ -114,7 +114,10 @@ class RenderTests(unittest.TestCase):
         pending = script.index("mynebula-verify-node.sh --pending --report")
         self.assertLess(enrollment, pending)
         self.assertLess(pending, script.index('exit 0', pending))
-        self.assertLess(script.index('installer-media.py" consume', pending), script.index('touch "$STATE/enrollment-verified"'))
+        self.assertIn('/run/issue.d/50-mynebula.issue', script)
+        self.assertIn('if [[ $state == NeedsMachineAuth ]]', script)
+        self.assertLess(script.index('touch "$STATE/tailscale-join-attempted"'), script.index('tailscale up --auth-key=file:'))
+        self.assertNotIn('installer-media.py" consume', script)
         service = (ROOT / "scripts/mynebula-firstboot.service").read_text()
         self.assertIn("ConditionPathExists=!/var/lib/mynebula/enrollment-verified", service)
         self.assertNotIn("Restart=", service)
@@ -270,13 +273,11 @@ class PrepareTests(unittest.TestCase):
             "frontend_oneadmin_public_key": PUBLIC_KEY,
             "disk_serial": self.serial,
         }
-        wifi = {"ssid": "Fixture", "psk": "fixture-password"}
         cases = [
             seed | {"admin_public_key": "ssh-ed25519 AAAA"},
             seed | {"frontend_oneadmin_public_key": "ssh-ed25519 AAAA"},
             seed | {"tailscale_auth_key": "invalid"},
             seed | {"wifi": {"ssid": "Fixture", "psk": "short"}},
-            seed | {"wifi": wifi},  # valid seed, no wireless adapter
         ]
         for value in cases:
             with (
@@ -505,10 +506,8 @@ class PrepareTests(unittest.TestCase):
                     self.media.target_snapshot("/dev/vdb", self.serial)
                 select.assert_not_called()
 
-    def test_missing_approved_serial_refuses(self):
-        with self.assertRaisesRegex(
-            ValueError, "requires an approved exact disk_serial"
-        ):
+    def test_no_eligible_target_refuses_without_seed_serial(self):
+        with self.assertRaisesRegex(ValueError, "no eligible disk"):
             self.media.install_target([], "/dev/vdb", None, "/dev/sr0")
 
     def test_exact_serial_selects_the_named_disk_even_if_another_is_larger(self):
@@ -538,6 +537,14 @@ class PrepareTests(unittest.TestCase):
             )
         self.assertEqual(selected["path"], approved["path"])
         self.assertEqual(selected["serial"], self.serial)
+        with (
+            patch.object(Path, "resolve", autospec=True, side_effect=lambda path: path),
+            patch.object(self.media, "properties", return_value={"ID_SERIAL": self.serial}),
+        ):
+            reusable = self.media.install_target([approved], "/dev/vdb", None, "/dev/sr0")
+            self.assertEqual(reusable, selected)
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                self.media.install_target([approved, larger], "/dev/vdb", None, "/dev/sr0")
 
 
 if __name__ == "__main__":
