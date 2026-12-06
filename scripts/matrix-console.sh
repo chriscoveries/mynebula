@@ -12,7 +12,8 @@ cmd=$1 vm=$2; shift 2
 
 [[ $vm =~ ^[0-9]+$ ]] || { echo "VM id must be numeric" >&2; exit 2; }
 authorized=no
-for v in $MATRIX_VMS; do
+read -r -a allow <<< "$MATRIX_VMS"   # literal words, no glob expansion
+for v in "${allow[@]}"; do
   [[ $v =~ ^[0-9]+$ ]] || { echo "MATRIX_VMS must hold numeric ids" >&2; exit 2; }
   [ "$v" = "$vm" ] && authorized=yes
 done
@@ -42,8 +43,10 @@ send() {  # validates every token first, then sends; tokens contain only [A-Z0-9
   local k
   [ "$#" -gt 0 ] || { echo "no keys given" >&2; exit 2; }
   for k in "$@"; do [[ $k =~ $KEY_RE ]] || { echo "invalid key token: $k" >&2; exit 2; }; done
+  local -a chord
   for k in "$@"; do
-    ssh -- "$KVM_HOST" virsh -c qemu:///system send-key "one-$vm" ${k//+/ } >/dev/null
+    IFS=+ read -r -a chord <<< "$k"
+    ssh -- "$KVM_HOST" virsh -c qemu:///system send-key "one-$vm" "${chord[@]}" >/dev/null
   done
 }
 
