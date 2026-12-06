@@ -1,5 +1,19 @@
 # MyNebula agent operating instructions
 
+## Owner direction: native LXC first (2026-12-06)
+
+7551 is the first new bare-metal Ubuntu 26.04 LTS node using OpenNebula's native LXC driver on the existing webclip frontend. Use the qualified 7.4.1 Community package baseline until another compatible release is proved. Install `opennebula-node-lxc`, register with `onehost create <approved-node> -i lxc -v lxc`, and validate MONITORED state plus an actual unprivileged container. No KVM wrapper, Incus/Coder layer, new scheduler or second inventory for this path.
+
+This direction supersedes older KVM-first and nested LXC designs for **new** nodes. Existing 7550 KVM/Incus/container workloads and their recovery documentation remain intact. KVM remains an optional separate host profile for Windows, hostile/untrusted code, and other requirements that need a separate kernel; do not try to install conflicting node drivers on one host.
+
+Priority: [#9](https://github.com/chriscoveries/mynebula/issues/9) and the confirmed-install safety stack (#18/#20/#21/#23/#30). Preserve boot-existing default, exact serial, local ERASE, private seed handling, refusal with unchanged disk, CI-only image builds and physical USB-write approval. No production modifications or disk writes are authorized by this design decision. Keep the previous qualified artifact available. Do not use firestar as an ISO staging host.
+
+Pilot gates: verify signed package availability/version and installation in disposable test system; verify host key and explicit selected-node enrollment in dedicated LXC cluster; start/stop/recreate an unprivileged contextualized container from a filesystem image; prove CPU/memory limits, networking and cross-container isolation, reboot recovery, external persistent data recovery, and trusted CIFast build. GPU is a separate opt-in proof with host NVIDIA driver and narrowly scoped devices, no blanket privileged or unconfined container. Do not migrate 7550 until the pilot is proved. Retain generic capacity readout (#19) and fleet probe extraction (#28); treat VM-specific runner proof (#26) and nested LXC docs as legacy. Coordinate with Eagle/Hostops without introducing a competing container manager. No new framework dependencies.
+
+---
+
+## Historical KVM plan
+
 This repo is the authoritative plan for preparing Ubuntu 26.10 KVM hypervisors, then enrolling them into an OpenNebula 7.4 frontend hosted separately on `webclip`. The user wants docs first, compact auditable scripts, and the actual server work handed off to a separate agent.
 
 ## Operating contract

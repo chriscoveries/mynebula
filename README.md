@@ -1,5 +1,7 @@
 # MyNebula
 
+**Current deployment priority (6 December 2026):** 7551 is the first native OpenNebula LXC bare-metal node on Ubuntu 26.04 LTS. See the [owner direction in AGENTS.md](AGENTS.md#owner-direction-native-lxc-first-2026-12-06) and [USB qualification issue #9](https://github.com/chriscoveries/mynebula/issues/9). The older KVM/26.10 design below is historical until the confirmed-install branch is integrated.
+
 Documentation-first project for reproducible, low-touch installation of Ubuntu 26.10 KVM hypervisor nodes, with a future OpenNebula 7.4 management frontend on `webclip`.
 
 **Status: initial design and installer work in progress; no hardware deployed.**
