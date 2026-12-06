@@ -41,8 +41,11 @@ jobs:
           printf 'instance-id: mynebula-lxc-package\nlocal-hostname: mynebula-proof\n' > meta-data
           cat > user-data <<'GUEST'
           #!/bin/bash
-          set -euo pipefail
+          set -Eeuo pipefail
           exec >/dev/ttyS0 2>&1
+          # Diagnostic only: never trace expanded commands or credentials.
+          stage=packages
+          trap 'printf "LXC proof failed: stage=%s line=%s rc=%s\n" "$stage" "$LINENO" "$?" >&2' ERR
           trap 'rc=$?; if (( rc != 0 )); then printf "\nMYNEBULA_LXC_PACKAGE_FAIL=%s\n" "$rc"; fi; sync; systemctl poweroff --no-block' EXIT
           # Keep dpkg's format fields literal: Bash must not expand them.
           check_package_state() {
@@ -161,6 +164,15 @@ jobs:
             test -f "$binary"
             install -m 0755 "$binary" "$rootfs/bin/busybox"
           )
+          stage=busybox-applets
+          applets=$("$rootfs/bin/busybox" --list)
+          for applet in httpd wget; do
+            if ! grep -Fx "$applet" <<< "$applets"; then
+              echo "Required BusyBox applet missing: $applet" >&2
+              exit 1
+            fi
+          done
+          stage=single-container
           ln -s busybox "$rootfs/bin/sh"
           cat > "$rootfs/sbin/init" <<'INIT'
           #!/bin/sh
@@ -232,6 +244,8 @@ jobs:
           # Native veth/bridge proof in the disposable VM only. Keep the
           # original empty-network config for the already qualified reboot path.
           # No physical NIC, default route, NAT or production network policy.
+          stage=bridge-setup
+          echo "Creating disposable bridge"
           ip link add mnproof0 type bridge
           ip addr add 192.0.2.1/29 dev mnproof0
           ip link set mnproof0 up
@@ -257,8 +271,12 @@ jobs:
           configure_bridge "$peer/config" 192.0.2.3
           # OpenNebula 7.4 uses a shared mapping range. Keep it here to prove
           # independent namespaces/rootfs rather than inventing a new UID policy.
+          stage=bridge-primary
+          echo "Starting primary bridge guest"
           start_proof
           verify_proof
+          stage=bridge-peer
+          echo "Starting peer bridge guest"
           if ! timeout 60 lxc-start -P "$proof/containers" -n peer -d -l DEBUG -o "$proof/peer.log"; then
             tail -n 120 "$proof/peer.log" || true
             exit 1
@@ -270,26 +288,46 @@ jobs:
           pid_a=$(lxc-info -P "$proof/containers" -n proof -pH)
           pid_b=$(lxc-info -P "$proof/containers" -n peer -pH)
           [[ "$pid_a" =~ ^[1-9][0-9]*$ && "$pid_b" =~ ^[1-9][0-9]*$ ]]
+          stage=namespace-separation
           for ns in mnt pid net ipc user; do
-            test "$(readlink "/proc/$pid_a/ns/$ns")" != "$(readlink "/proc/$pid_b/ns/$ns")"
+            ns_a=$(readlink "/proc/$pid_a/ns/$ns")
+            ns_b=$(readlink "/proc/$pid_b/ns/$ns")
+            printf '%s: primary=%s peer=%s\n' "$ns" "$ns_a" "$ns_b"
+            test -n "$ns_a"
+            test -n "$ns_b"
+            test "$ns_a" != "$ns_b"
           done
+          stage=peer-idmap
           awk '$1 == 0 && $2 == 600100001 && $3 == 65536 {ok=1} END {exit !ok}' "/proc/$pid_b/uid_map"
           awk '$1 == 0 && $2 == 600100001 && $3 == 65536 {ok=1} END {exit !ok}' "/proc/$pid_b/gid_map"
           grep -q '(enforce)' "/proc/$pid_b/attr/current"
           test "$(attach_peer id -u)" = 0
+          stage=rootfs-separation
           attach_peer sh -c 'printf "%s\\n" peer-only > /tmp/proof'
           test "$(attach_proof cat /tmp/proof)" = persisted
           test "$(attach_peer cat /tmp/proof)" = peer-only
-          # Check the actual distro applets and exercise TCP in both directions.
-          for applet in httpd wget; do
-            attach_proof --list | grep -Fx "$applet"
-          done
-          attach_proof httpd -p 8080 -h /tmp
-          attach_peer httpd -p 8080 -h /tmp
-          test "$(curl --noproxy '*' --fail --silent --show-error --max-time 10 http://192.0.2.2:8080/proof)" = persisted
-          test "$(curl --noproxy '*' --fail --silent --show-error --max-time 10 http://192.0.2.3:8080/proof)" = peer-only
-          test "$(attach_proof wget -q -O - http://192.0.2.3:8080/proof)" = peer-only
-          test "$(attach_peer wget -q -O - http://192.0.2.2:8080/proof)" = persisted
+          # Actual guest processes, not host processes moved into a netns.
+          stage=http-start
+          attach_proof httpd -p 192.0.2.2:8080 -h /tmp
+          attach_peer httpd -p 192.0.2.3:8080 -h /tmp
+          stage=host-to-guests
+          ip -brief addr show mnproof0
+          ip -o link show master mnproof0
+          # Retry connection refusal during server startup only; bound all waits.
+          host_get() {
+            curl --noproxy '*' --fail --silent --show-error --max-time 5 \
+              --retry 4 --retry-connrefused --retry-delay 1 --retry-max-time 15 "$1"
+          }
+          body=$(host_get http://192.0.2.2:8080/proof)
+          test "$body" = persisted
+          body=$(host_get http://192.0.2.3:8080/proof)
+          test "$body" = peer-only
+          stage=guest-to-guest
+          body=$(attach_proof wget -O - http://192.0.2.3:8080/proof)
+          test "$body" = peer-only
+          body=$(attach_peer wget -O - http://192.0.2.2:8080/proof)
+          test "$body" = persisted
+          stage=bridge-cleanup
           timeout 30 lxc-stop -P "$proof/containers" -n peer -t 15
           timeout 20 lxc-wait -P "$proof/containers" -n peer -s STOPPED -t 15
           stop_proof
@@ -297,6 +335,7 @@ jobs:
           ip link del mnproof0
           mv "$proof/original.config" "$proof/containers/proof/config"
           printf '\nMYNEBULA_LXC_BRIDGE_PASS\n'
+          stage=arm-reboot
           # Arm a CI-only boot verifier without starting it on this boot.
           # Reserve the second UART for evidence; ttyS0 is the login console.
           test -c /dev/ttyS1
