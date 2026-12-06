@@ -14,7 +14,7 @@ import subprocess
 import sys
 import termios
 import time
-from tempfile import mkdtemp
+from tempfile import NamedTemporaryFile, mkdtemp
 
 
 LABEL = "MYNEBCFG"
@@ -74,6 +74,23 @@ def mounted(device, *, writable=False):
 def public_key(value):
     if not isinstance(value, str) or not KEY.fullmatch(value):
         raise ValueError("expected an OpenSSH public key without a comment")
+    # The regex checks the authorized_keys envelope; OpenSSH parses
+    # the actual key blob before an approved disk may be touched.
+    with NamedTemporaryFile(mode="w", encoding="ascii", suffix=".pub") as key:
+        key.write(value + "\n")
+        key.flush()
+        try:
+            parsed = subprocess.run(
+                ["ssh-keygen", "-l", "-f", key.name],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            raise ValueError("OpenSSH public key validation timed out") from None
+        if parsed.returncode != 0:
+            raise ValueError("invalid OpenSSH public key blob")
     return value
 
 
@@ -93,9 +110,21 @@ def seed_file(path):
     return data
 
 
+def unique_fields(pairs):
+    fields = {}
+    for name, value in pairs:
+        if name in fields:
+            raise ValueError("duplicate private.json field")
+        fields[name] = value
+    return fields
+
+
 def read_seed(path):
     raw = seed_file(path)
-    value = json.loads(raw)
+    try:
+        value = json.loads(raw, object_pairs_hook=unique_fields)
+    except (UnicodeError, json.JSONDecodeError, RecursionError):
+        raise ValueError("invalid private.json encoding or structure") from None
     if not isinstance(value, dict) or set(value) - {
         "admin_public_key",
         "frontend_oneadmin_public_key",
@@ -111,6 +140,26 @@ def read_seed(path):
         not isinstance(serial, str) or not SERIAL.fullmatch(serial)
     ):
         raise ValueError("disk_serial must be an exact udev ID_SERIAL")
+    auth = value.get("tailscale_auth_key")
+    if auth is not None and (
+        not isinstance(auth, str)
+        or not re.fullmatch(r"tskey-auth-[A-Za-z0-9_-]+", auth)
+    ):
+        raise ValueError("invalid one-use tagged Tailscale key")
+    wifi = value.get("wifi")
+    if wifi is not None:
+        if not isinstance(wifi, dict) or set(wifi) != {"ssid", "psk"}:
+            raise ValueError("wifi requires ssid and psk")
+        ssid, psk = wifi["ssid"], wifi["psk"]
+        if (
+            not isinstance(ssid, str)
+            or not isinstance(psk, str)
+            or not ssid.isprintable()
+            or not psk.isprintable()
+            or not 1 <= len(ssid.encode()) <= 32
+            or not 8 <= len(psk) <= 63
+        ):
+            raise ValueError("invalid Wi-Fi settings")
     return value, hashlib.sha256(raw).hexdigest()
 
 
@@ -335,6 +384,8 @@ def prepare(path):
     if INSTALL_REQUEST not in Path("/proc/cmdline").read_text().split():
         raise ValueError("select the MyNebula install entry at the boot menu")
     device, uuid, seed, value_sha = install_seed()
+    if seed.get("wifi") is not None and not network_devices()[1]:
+        raise ValueError("Wi-Fi configured without a detected wireless device")
     selected = target_snapshot(device, seed.get("disk_serial"))
     with install_console() as (source, output):
         confirm_target(selected, source, output)
@@ -377,28 +428,9 @@ def stage():
     with mounted(device) as root:
         seed, value_sha = read_seed(root / CONFIG)
     auth = seed.get("tailscale_auth_key")
-    if auth is not None and (
-        not isinstance(auth, str)
-        or not re.fullmatch(r"tskey-auth-[A-Za-z0-9_-]+", auth)
-    ):
-        raise ValueError("invalid one-use tagged Tailscale key")
-    write(
-        INSTALLED / "frontend-oneadmin.pub", seed["frontend_oneadmin_public_key"] + "\n"
-    )
     wifi = seed.get("wifi")
     if wifi is not None:
-        if not isinstance(wifi, dict) or set(wifi) != {"ssid", "psk"}:
-            raise ValueError("wifi requires ssid and psk")
         ssid, psk = wifi["ssid"], wifi["psk"]
-        if (
-            not isinstance(ssid, str)
-            or not 1 <= len(ssid.encode()) <= 32
-            or not isinstance(psk, str)
-            or not 8 <= len(psk) <= 63
-            or not psk.isprintable()
-            or not ssid.isprintable()
-        ):
-            raise ValueError("invalid Wi-Fi settings")
         _, wireless = network_devices()
         if not wireless:
             raise ValueError("Wi-Fi configured without a detected wireless device")
@@ -414,6 +446,9 @@ def stage():
         }
         # JSON is valid YAML. Keep the durable Wi-Fi credential private.
         write(Path("/etc/netplan/70-mynebula-wifi.yaml"), json.dumps(settings) + "\n")
+    write(
+        INSTALLED / "frontend-oneadmin.pub", seed["frontend_oneadmin_public_key"] + "\n"
+    )
     RUNTIME.mkdir(mode=0o700, exist_ok=True)
     if auth is not None:
         write(RUNTIME / "auth.key", auth + "\n")
