@@ -1,6 +1,8 @@
 """Offline native LXC pilot enrollment contracts; no live SSH, tailnet or frontend."""
 import importlib.util
 import json
+import os
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -44,6 +46,44 @@ class NativeLxcEnrollment(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 register.main()
             run.assert_not_called()
+
+
+    def test_lxcfs_activation_and_read_only_verification(self):
+        root = Path(__file__).resolve().parents[1]
+        firstboot = (root / "scripts/firstboot-node.sh").read_text()
+        verifier = (root / "scripts/verify-node.sh").read_text()
+        self.assertLess(firstboot.index("ensure_lxcfs\nfi"), firstboot.index("# --- Tailscale"))
+        for script, name in ((firstboot, "ensure_lxcfs"), (verifier, "lxcfs_ready")):
+            function = name + "() {" + script.split(name + "() {", 1)[1].split("\n}", 1)[0] + "\n}"
+            for scenario, expected in (("ready", 0), ("delayed", 0 if name == "ensure_lxcfs" else 1),
+                                       ("inactive", 1), ("wrong-mount", 1), ("unreadable", 1)):
+                with self.subTest(function=name, scenario=scenario):
+                    mocks = r'''
+systemctl() {
+  case "$1" in
+    enable) [[ "$2" == --now && "$3" == lxcfs.service ]] ;;
+    is-enabled) return 0 ;;
+    is-active) [[ "$scenario" != inactive ]] ;;
+    status) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+findmnt() {
+  [[ "$*" == "-rn --mountpoint /var/lib/lxcfs -o FSTYPE" ]] || return 1
+  if [[ "$scenario" == wrong-mount || ( "$scenario" == delayed && "${attempt:-1}" == 1 ) ]]; then
+    echo ext4
+  else
+    echo fuse.lxcfs
+  fi
+}
+timeout() { [[ "$*" == "5 grep -q ^MemTotal: /var/lib/lxcfs/proc/meminfo" && "$scenario" != unreadable ]]; }
+sleep() { :; }
+'''
+                    result = subprocess.run(
+                        ["bash", "-euo", "pipefail", "-c", mocks + "\n" + function + "\n" + name],
+                        env={**os.environ, "scenario": scenario}, capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, expected, result.stderr)
 
 if __name__ == "__main__":
     unittest.main()
