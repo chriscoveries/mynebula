@@ -531,7 +531,11 @@ class TestVmMatrixReceipt(unittest.TestCase):
         ):
             with self.subTest(field=field):
                 evidence = receipt()
-                evidence["outcomes"]["ssh-policy-diff-guard"][field] = value
+                row = evidence["outcomes"]["ssh-policy-diff-guard"]
+                row[field] = value
+                if field == "device_label":
+                    row["endpoint_label"] = "endpoint-b"
+                    row["boot_modes_run"] = ["bios"]
                 with self.assertRaisesRegex(matrix.InvalidEvidence, "SSH policy guard"):
                     matrix.validate_receipt(evidence, *EXPECTED)
 
