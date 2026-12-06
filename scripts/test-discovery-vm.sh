@@ -251,29 +251,39 @@ done
 # Positive controls after negative cases; verify hold remains active on both links.
 timeout 15 ssh "${ssh_opts[@]}" -p 22222 -i admin ubuntu@127.0.0.1 "$probe_primary"
 timeout 15 ssh "${ssh_opts[@]}" -p 22223 -i admin ubuntu@127.0.0.1 "$probe_secondary"
-# Check the negotiated host keys on both interfaces against the live guest's
-# public key files. Trust-on-first-use is confined to this isolated fixture.
-# Force each default key type so a unique Ed25519 key cannot mask a reused RSA
-# or ECDSA key. Record fingerprints only, never private keys.
-host_keys=()
-for spec in 'ed25519:ssh-ed25519:ssh-ed25519' 'ecdsa:ecdsa-sha2-nistp256:ecdsa-sha2-nistp256' 'rsa:rsa-sha2-512:ssh-rsa'; do
-  IFS=: read -r kind algorithm keytype <<< "$spec"
-  fingerprint=
-  for port in 22222 22223; do
-    guest_key=$(timeout 15 ssh -o UserKnownHostsFile="$work/host-proof-known-hosts" \
-      -o HostKeyAlgorithms="$algorithm" -o UpdateHostKeys=no "${ssh_opts[@]}" \
-      -p "$port" -i admin ubuntu@127.0.0.1 \
-      "ssh-keygen -l -E sha256 -f /etc/ssh/ssh_host_${kind}_key.pub" | awk '{print $2}')
-    ssh-keygen -F "[127.0.0.1]:$port" -f host-proof-known-hosts | \
-      awk -v type="$keytype" '$2 == type {print $2, $3}' > negotiated.pub
-    [[ $(wc -l < negotiated.pub) == 1 ]]
-    negotiated=$(ssh-keygen -l -E sha256 -f negotiated.pub | awk '{print $2}')
-    [[ "$negotiated" =~ ^SHA256:[A-Za-z0-9+/]{43}$ && "$guest_key" == "$negotiated" ]]
-    [[ -z "$fingerprint" || "$fingerprint" == "$negotiated" ]]
-    fingerprint=$negotiated
+# Pin alternate public keys through the already authenticated fixture connection,
+# then require each forced algorithm to match that pin on every tested endpoint.
+# Unlike accept-new on a shared file, this cannot mistake an alternate key for
+# a changed host identity. The initial localhost TOFU is still fixture-only.
+prove_host_keys() (
+  set -euo pipefail
+  local identity=$1 spec kind algorithm keytype public_key pinned port guest_key
+  shift
+  for spec in 'ed25519:ssh-ed25519:ssh-ed25519' 'ecdsa:ecdsa-sha2-nistp256:ecdsa-sha2-nistp256' 'rsa:rsa-sha2-512:ssh-rsa'; do
+    IFS=: read -r kind algorithm keytype <<< "$spec"
+    public_key=$(timeout 15 ssh -o StrictHostKeyChecking=yes -o UpdateHostKeys=no "${ssh_opts[@]}" \
+      -p "$1" -i "$identity" ubuntu@127.0.0.1 \
+      "cat /etc/ssh/ssh_host_${kind}_key.pub" | awk '{print $1, $2}')
+    [[ "$public_key" == "$keytype "* && "$public_key" != *$'\n'* ]]
+    printf '%s\n' "$public_key" > "$work/negotiated.pub"
+    pinned=$(ssh-keygen -l -E sha256 -f "$work/negotiated.pub" | awk '{print $2}')
+    [[ "$pinned" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]]
+    : > "$work/host-proof-known-hosts"
+    for port in "$@"; do
+      printf '[127.0.0.1]:%s %s\n' "$port" "$public_key" >> "$work/host-proof-known-hosts"
+    done
+    for port in "$@"; do
+      guest_key=$(timeout 15 ssh -o UserKnownHostsFile="$work/host-proof-known-hosts" \
+        -o StrictHostKeyChecking=yes -o HostKeyAlgorithms="$algorithm" \
+        -o UpdateHostKeys=no "${ssh_opts[@]}" -p "$port" -i "$identity" ubuntu@127.0.0.1 \
+        "ssh-keygen -l -E sha256 -f /etc/ssh/ssh_host_${kind}_key.pub" | awk '{print $2}')
+      [[ "$guest_key" == "$pinned" ]]
+    done
+    printf '%s\n' "$pinned"
   done
-  host_keys+=("$fingerprint")
-done
+)
+# End host-key proof function.
+host_keys=$(prove_host_keys admin 22222 22223)
 printf 'Disposable %s: all three negotiated host keys match across both NICs PASS.\n' "$firmware"
 # Simulate cable loss on each NIC in turn, from the private QMP socket.
 # Check actual guest carrier via the surviving authenticated path: a QMP
@@ -320,5 +330,5 @@ for disk in target spare; do
   qemu-img compare -f raw -F qcow2 "$disk.baseline" "$disk.qcow2"
 done
 # Publish only after authentication, recovery and disk-integrity proof succeeded.
-printf '%s\n' "${host_keys[@]}" > "$RUNNER_TEMP/discovery-host-keys-$firmware.txt"
+printf '%s\n' "$host_keys" > "$RUNNER_TEMP/discovery-host-keys-$firmware.txt"
 printf 'Disposable %s virtual-USB discovery: dual Ethernet DHCP, key login and auth rejection on both links, and equal final disk sectors PASS.\n' "$firmware"

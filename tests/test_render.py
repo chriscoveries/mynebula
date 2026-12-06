@@ -471,9 +471,11 @@ class RenderTests(unittest.TestCase):
                         port = str(22222 + int(socket_activated))  # private container loopback
                         # Distinct configured port proves the inherited listener is used.
                         configured_port = "22224" if socket_activated else port
-                        options = ["/usr/sbin/sshd", "-f", str(config), "-o", f"HostKey={host}",
+                        options = ["/usr/sbin/sshd", "-f", str(config),
                                    "-o", "ListenAddress=127.0.0.1", "-p", configured_port,
                                    "-o", f"PidFile={root / 'pid'}"]
+                        for key in host_keys:
+                            options.extend(["-o", f"HostKey={key}"])
                         known = root / "known_hosts"
                         known.write_text(f"[127.0.0.1]:{port} " +
                                          host.with_suffix(".pub").read_text())
@@ -515,6 +517,30 @@ class RenderTests(unittest.TestCase):
                                 self.assertEqual(accepted.returncode, 0,
                                                  accepted.stderr + log.read_text())
                                 self.assertEqual(accepted.stdout.strip(), "ubuntu")
+                                # Exercise the exact VM proof against a real multi-key
+                                # OpenSSH daemon before expensive ISO qualification.
+                                vm_script = (ROOT / "scripts/test-discovery-vm.sh").read_text()
+                                proof = vm_script.split("prove_host_keys() (", 1)[1].split(
+                                    "# End host-key proof function.", 1)[0]
+                                proof = "prove_host_keys() (" + proof
+                                harness = r'''
+work=$1
+ssh_opts=(-F /dev/null -o UserKnownHostsFile="$work/known_hosts"
+  -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=accept-new
+  -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none)
+prove_host_keys "$2" "$3"
+'''
+                                command = ["bash", "-euc", proof + harness, "proof",
+                                           str(root), str(client), port]
+                                result = subprocess.run(command, capture_output=True,
+                                                        text=True, timeout=90)
+                                self.assertEqual(result.returncode, 0, result.stderr)
+                                expected = [subprocess.check_output(
+                                    ["ssh-keygen", "-l", "-E", "sha256", "-f",
+                                     f"/etc/ssh/ssh_host_{kind}_key.pub"], text=True).split()[1]
+                                    for kind in ("ed25519", "ecdsa", "rsa")]
+                                self.assertEqual(result.stdout.splitlines(), expected)
+
                                 for user, identity, method in (("ubuntu", wrong, "publickey"),
                                                                ("ubuntu", client, "password"),
                                                                ("root", client, "publickey")):
