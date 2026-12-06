@@ -2,7 +2,7 @@
 
 ## Management
 
-The management Ethernet path stays connected from boot to recovery. Tailscale is used for SSH and a future webclip control plane. Tailscale ACL grants should be limited to approved admins and the frontend. Do not expose libvirt, OpenNebula agent ports, or SSH broadly to the Internet.
+The management Ethernet path stays connected from boot to recovery. Tailscale is used for SSH and the OpenNebula control plane. Tailscale ACL grants should be limited to approved admins and the frontend. Do not expose libvirt, OpenNebula agent ports, or SSH broadly to the Internet.
 
 The initial libvirt default NAT network is suitable for a disposable VM smoke test. Add a Linux bridge for guest access to the physical LAN after selecting the interface. Migrating the management NIC to a bridge can cut off SSH; stage it with console access, timed rollback and the agent's approval plan.
 

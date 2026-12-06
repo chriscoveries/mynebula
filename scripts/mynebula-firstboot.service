@@ -1,0 +1,13 @@
+[Unit]
+Description=Provision and verify the MyNebula node
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=!/var/lib/mynebula/enrollment-verified
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/mynebula-firstboot.sh
+TimeoutStartSec=15min
+
+[Install]
+WantedBy=multi-user.target

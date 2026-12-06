@@ -1,11 +1,64 @@
 #!/usr/bin/env python3
-"""Add the unattended autoinstall flag to Ubuntu Server installer GRUB lines."""
+"""Render the USB boot menu or patch a private per-host installer."""
+
 from __future__ import annotations
 import argparse
 from pathlib import Path
 import re
 
 INSTALL_ENTRY = re.compile(r"^\s*linux(?:efi)?\s+.*?/casper/(?:hwe-)?vmlinuz(?=\s|$)")
+STANDARD_KERNEL = re.compile(r"^\s*linux\s+/casper/vmlinuz(?=\s|$)", re.MULTILINE)
+STANDARD_INITRD = re.compile(r"^\s*initrd\s+/casper/initrd(?=\s|$)", re.MULTILINE)
+
+LOCAL_MENU = """set default=mynebula-local
+set timeout_style=menu
+set timeout=10
+unset fallback
+
+menuentry 'Boot existing disk' --id mynebula-local {
+    unset installed
+    if [ "$grub_platform" = efi ]; then
+        if search --no-floppy --file --set=installed /EFI/ubuntu/shimx64.efi; then
+            if [ "$installed" != "$root" ]; then
+                if chainloader "($installed)/EFI/ubuntu/shimx64.efi"; then
+                    boot
+                fi
+            fi
+        fi
+    else
+        set installer_root=$root
+        set installer_prefix=$prefix
+        for boot_dir in /boot/grub /grub; do
+            unset installed
+            if search --no-floppy --file --set=installed "$boot_dir/grubenv"; then
+                if [ "$installed" != "$installer_root" ]; then
+                    if [ -f "($installed)$boot_dir/grub.cfg" ]; then
+                        set root=$installed
+                        set prefix="($installed)$boot_dir"
+                        configfile "$boot_dir/grub.cfg"
+                        set root=$installer_root
+                        set prefix=$installer_prefix
+                    fi
+                fi
+            fi
+        done
+    fi
+    echo 'No local Ubuntu boot loader found. Choose a menu entry or use the firmware boot menu.'
+    set timeout=-1
+}
+
+menuentry 'MyNebula install: review the target disk' --id mynebula-install {
+    set gfxpayload=keep
+    linux /casper/vmlinuz autoinstall mynebula.install=1 ---
+    initrd /casper/initrd
+}
+"""
+
+
+def universal_menu(contents: str) -> str:
+    if not STANDARD_KERNEL.search(contents) or not STANDARD_INITRD.search(contents):
+        raise ValueError("the Ubuntu installer kernel or initrd entry is absent")
+    return LOCAL_MENU
 
 
 def patch(contents: str) -> tuple[str, int]:
@@ -28,10 +81,18 @@ def patch(contents: str) -> tuple[str, int]:
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--universal", action="store_true")
     p.add_argument("grub_config")
     args = p.parse_args()
     path = Path(args.grub_config)
-    amended, count = patch(path.read_text(encoding="utf-8"))
+    contents = path.read_text(encoding="utf-8")
+    if args.universal:
+        try:
+            path.write_text(universal_menu(contents), encoding="utf-8")
+        except ValueError as error:
+            raise SystemExit(f"{error}. Refusing ISO build.") from None
+        return 0
+    amended, count = patch(contents)
     if not count:
         raise SystemExit("No installer entry changed. Refusing ISO build.")
     path.write_text(amended, encoding="utf-8")

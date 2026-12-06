@@ -7,9 +7,11 @@ Last reviewed: 2026-11-23.
 | Repo | chriscoveries/mynebula | Docs and scripts as agent handoff |
 | Host OS | Ubuntu Server 26.10 amd64 | Linux 7.3 required; nine-month lifecycle, upgrade plan needed before July 2027 |
 | Virtualization | QEMU/KVM with libvirt | OpenNebula node target and direct GPU passthrough |
-| Orchestrator | OpenNebula 7.4 CE later | Remote webclip frontend; dedicated compatibility test required |
+| Orchestrator | OpenNebula 7.4 CE later | Remote frontend; dedicated compatibility test required |
 | OpenNebula support | Experimental on host 26.10 | Supported nodes list Ubuntu 24.04/26.04, Debian 12/13 |
-| Installer | Per-node remastered ISO; user-data via Subiquity | Minimal local work after USB boot, destructive only with explicit target |
+| Installer | Universal Ubuntu 26.04 raw image; portable Subiquity selection | Existing Ubuntu disk by default; exact serial and typed local confirmation for installation |
+| Universal enrollment | OpenNebula node 7.4.1, separate cluster per verified tagged host | Install and verify the approved frontend public key and exact package before registration |
+| Universal updates | Security origins only, kernel and hypervisor exclusions, manual reboot and restart | The verifier checks the effective policy after boot |
 | Console access | SSH + out-of-band fallback | Headless GPU-less hardware possible; never make management dependent on VFIO GPU |
 | Overlay | Tailscale | Private SSH/control traffic; 26.10 package repository exists |
 | Guest networking | libvirt default NAT initially | Add bridges and VLANs after NIC confirmation |
@@ -25,7 +27,7 @@ Last reviewed: 2026-11-23.
 - Which NIC remains the management connection throughout boot/network changes?
 - BIOS virtualization/VT-d status, UEFI vs legacy boot, Secure Boot policy and console fallback.
 - Per-node hostname and SSH public key, plus a local recovery password hash.
-- Tailscale token enrolment mode. One-use token on ISO provides zero touch but persists in install records/media; safer manual enrolment is possible.
+- Obtain a one-use tagged Tailscale key for the private FAT file and approve the exact physical target.
 - VM datastore scheme: local file, LVM thin, ZFS, btrfs, shared NFS or another later design.
 - One-on-26.10 integration result before claiming the host can be managed by OpenNebula.
 

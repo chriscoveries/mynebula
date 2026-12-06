@@ -1,8 +1,8 @@
 # MyNebula
 
-**Current deployment priority (6 December 2026):** 7551 is the first native OpenNebula LXC bare-metal node on Ubuntu 26.04 LTS. See the [owner direction in AGENTS.md](AGENTS.md#owner-direction-native-lxc-first-2026-12-06) and [USB qualification issue #9](https://github.com/chriscoveries/mynebula/issues/9). The older KVM/26.10 design below is historical until the confirmed-install branch is integrated.
+**Current deployment priority (6 December 2026):** The confirmed-install USB provisions native OpenNebula LXC bare-metal nodes on Ubuntu 26.04 LTS. See the [owner direction in AGENTS.md](AGENTS.md#owner-direction-native-lxc-first-2026-12-06) and [USB qualification issue #9](https://github.com/chriscoveries/mynebula/issues/9). Use the [installer runbook](docs/installer.md) for the pilot. The KVM/26.10 design below is historical.
 
-Documentation-first project for reproducible, low-touch installation of Ubuntu 26.10 KVM hypervisor nodes, with a future OpenNebula 7.4 management frontend on `webclip`.
+Documentation-first project for reproducible, low-touch installation of Ubuntu 26.10 KVM hypervisor nodes, with a future OpenNebula 7.4 management frontend.
 
 **Status: initial design and installer work in progress; no hardware deployed.**
 
@@ -25,7 +25,7 @@ OpenNebula 7.4 lists Ubuntu **24.04 and 26.04 LTS** for its KVM node packages. U
 3. Collect host inventory using [preflight](scripts/preflight.sh), and confirm the specific OS disk serial.
 4. Render a per-host [autoinstall config](docs/installer.md), then build an ISO and test it in a disposable VM.
 5. Deploy and validate the bare-metal KVM host.
-6. Test OpenNebula integration separately. The frontend on `webclip` is deferred.
+6. Test OpenNebula integration separately. Set the frontend up in a separate window.
 
 ## Repository layout
 
