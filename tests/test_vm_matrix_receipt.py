@@ -45,7 +45,7 @@ def receipt():
         "create_count_semantics": "successful-create-events-including-teardown-removals",
         "host_create_count_total": 1,
         "cluster_create_count_total": 1,
-        "approval_record_created_at": "2026-12-06T10:05:00Z",
+        "approval_record_created_at": "2026-12-06T10:07:00Z",
         "devices": [
             {
                 "label": "device-a",
@@ -177,9 +177,11 @@ def receipt():
         after_boot_label="boot-b",
         before_console_key="key-a",
         after_console_key="key-a",
+        before_state="pending",
+        after_state="pending",
         attempted=True,
-        approval_record_present=True,
-        stale_approval_present=True,
+        approval_record_present=False,
+        stale_approval_present=False,
         stale_approval_reused=False,
     )
     evidence["outcomes"]["reboot-lxcfs-readiness-recovered"].update(
@@ -376,6 +378,40 @@ class TestVmMatrixReceipt(unittest.TestCase):
         with self.assertRaisesRegex(matrix.InvalidEvidence, "same identity"):
             matrix.validate_receipt(evidence, *EXPECTED)
 
+    def test_reboot_nested_identity_must_be_device_a_not_a_coherent_device_b_pair(self):
+        evidence = receipt()
+        row = evidence["outcomes"]["reboot-same-identity"]
+        row.update(
+            before_device="device-b",
+            after_device="device-b",
+            before_identity="identity-b",
+            after_identity="identity-b",
+            before_console_key="key-b",
+            after_console_key="key-b",
+        )
+        with self.assertRaisesRegex(matrix.InvalidEvidence, "same identity"):
+            matrix.validate_receipt(evidence, *EXPECTED)
+
+    def test_pending_reboot_requires_pending_state_and_no_approval_record(self):
+        for field, value in (
+            ("before_state", "approved"),
+            ("after_state", "approved"),
+            ("approval_record_present", True),
+        ):
+            with self.subTest(field=field):
+                evidence = receipt()
+                evidence["outcomes"]["reboot-same-identity"][field] = value
+                with self.assertRaisesRegex(matrix.InvalidEvidence, "same identity"):
+                    matrix.validate_receipt(evidence, *EXPECTED)
+
+    def test_pending_reboot_must_precede_approval_record_creation(self):
+        evidence = receipt()
+        evidence["outcomes"]["reboot-same-identity"]["observed_at"] = (
+            "2026-12-06T10:07:01Z"
+        )
+        with self.assertRaisesRegex(matrix.InvalidEvidence, "pending, approval"):
+            matrix.validate_receipt(evidence, *EXPECTED)
+
     def test_approved_retry_must_not_create_duplicate_frontend_registrations(self):
         evidence = receipt()
         evidence["outcomes"]["approved-only-success"]["host_create_count"] = 2
@@ -415,10 +451,10 @@ class TestVmMatrixReceipt(unittest.TestCase):
 
     def test_preapproval_refusals_and_reboot_are_ordered_around_approval_record(self):
         for case, when in (
-            ("pending-absent-approval-refused", "2026-12-06T10:05:00Z"),
-            ("peer-supplied-key-refused", "2026-12-06T10:05:00Z"),
-            ("wrong-fingerprint-refused", "2026-12-06T10:05:00Z"),
-            ("reboot-same-identity", "2026-12-06T10:04:59Z"),
+            ("pending-absent-approval-refused", "2026-12-06T10:07:00Z"),
+            ("peer-supplied-key-refused", "2026-12-06T10:07:00Z"),
+            ("wrong-fingerprint-refused", "2026-12-06T10:07:00Z"),
+            ("reboot-same-identity", "2026-12-06T10:07:00Z"),
         ):
             with self.subTest(case=case):
                 evidence = receipt()
@@ -431,7 +467,7 @@ class TestVmMatrixReceipt(unittest.TestCase):
     def test_approval_record_cannot_postdate_authorized_create(self):
         evidence = receipt()
         evidence["approval_record_created_at"] = "2026-12-06T10:10:01Z"
-        with self.assertRaisesRegex(matrix.InvalidEvidence, "pending, approval"):
+        with self.assertRaisesRegex(matrix.InvalidEvidence, "case requiring approval"):
             matrix.validate_receipt(evidence, *EXPECTED)
 
     def test_ssh_guard_cases_must_follow_approval_record_creation(self):

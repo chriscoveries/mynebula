@@ -30,9 +30,9 @@ PRE_APPROVAL_CASES = (
     "pending-absent-approval-refused",
     "peer-supplied-key-refused",
     "wrong-fingerprint-refused",
+    "reboot-same-identity",
 )
 APPROVAL_RECORD_CASES = (
-    "reboot-same-identity",
     "reboot-lxcfs-readiness-recovered",
     "ssh-policy-diff-guard",
     "ssh-hostkey-mismatch-guard",
@@ -492,6 +492,8 @@ def validate_receipt(
                     "after_boot_label",
                     "before_console_key",
                     "after_console_key",
+                    "before_state",
+                    "after_state",
                     "attempted",
                     "approval_record_present",
                     "stale_approval_present",
@@ -501,20 +503,18 @@ def validate_receipt(
             if (
                 row["device_label"] != "device-a"
                 or row["attempted"] is not True
-                or row["approval_record_present"] is not True
-                or row["stale_approval_present"] is not True
+                or row["approval_record_present"] is not False
+                or row["stale_approval_present"] is not False
                 or row["stale_approval_reused"] is not False
-                or row["before_device"] not in LABELS
-                or row["after_device"] not in LABELS
-                or row["before_identity"] not in seen_identities
-                or row["after_identity"] not in seen_identities
-                or row["before_console_key"] not in seen_keys
-                or row["after_console_key"] not in seen_keys
+                or row["before_state"] != "pending"
+                or row["after_state"] != "pending"
+                or row["before_device"] != row["device_label"]
+                or row["after_device"] != row["device_label"]
                 or row["before_device"] != row["after_device"]
                 or row["before_identity"] != row["after_identity"]
                 or row["before_console_key"] != row["after_console_key"]
-                or row["before_identity"] != device_identities[row["before_device"]]
-                or row["before_console_key"] != device_keys[row["before_device"]]
+                or row["before_identity"] != device_identities["device-a"]
+                or row["before_console_key"] != device_keys["device-a"]
                 or not isinstance(row["before_boot_label"], str)
                 or not BOOT_LABEL.fullmatch(row["before_boot_label"])
                 or not isinstance(row["after_boot_label"], str)
@@ -949,14 +949,22 @@ def validate_receipt(
         outcomes["reboot-lxcfs-readiness-recovered"]["observed_at"]
     )
     replay_at = _timestamp(outcomes["replay-refused"]["observed_at"])
+    for name in PRE_APPROVAL_CASES:
+        if _timestamp(outcomes[name]["observed_at"]) >= approval_record_created_at:
+            raise InvalidEvidence("pending, approval case order differs")
+    for name in APPROVAL_RECORD_CASES:
+        if _timestamp(outcomes[name]["observed_at"]) < approval_record_created_at:
+            raise InvalidEvidence(
+                "case requiring approval precedes approval-record creation"
+            )
     if not (
         device_pending_at["device-a"]
         <= pending_probe_at
         < absent_approval_at
         < peer_key_at
         < wrong_fingerprint_at
+        < reboot_identity_at
         < approval_record_created_at
-        <= reboot_identity_at
         < reboot_readiness_at
         < approved_at
         < started
@@ -970,14 +978,6 @@ def validate_receipt(
         raise InvalidEvidence("replay refusal must follow the approved host create")
     if approval_record_created_at > approved_at:
         raise InvalidEvidence("approval record postdates authorized host registration")
-    for name in PRE_APPROVAL_CASES:
-        if _timestamp(outcomes[name]["observed_at"]) >= approval_record_created_at:
-            raise InvalidEvidence("preapproval case follows approval-record creation")
-    for name in APPROVAL_RECORD_CASES:
-        if _timestamp(outcomes[name]["observed_at"]) < approval_record_created_at:
-            raise InvalidEvidence(
-                "case requiring approval precedes approval-record creation"
-            )
     for name, row in outcomes.items():
         observed_at = _timestamp(row["observed_at"])
         if observed_at < device_pending_at[row["device_label"]]:
