@@ -112,8 +112,33 @@ jobs:
           test -d /var/lib/one
           lxc-start --version
           test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs
+          # Package installation may enable the unit without starting it.
+          # Prove the packaged service, not a manually launched FUSE daemon.
+          systemctl show lxcfs.service -p LoadState -p UnitFileState -p ActiveState -p SubState
+          if ! systemctl is-enabled lxcfs.service ||
+             ! systemctl start lxcfs.service ||
+             ! systemctl is-active lxcfs.service; then
+            systemctl status lxcfs.service --no-pager --full || true
+            journalctl -u lxcfs.service -b --no-pager -n 80 || true
+            exit 1
+          fi
+          # A Type=simple service can be active before the FUSE mount is ready.
+          ready=false
+          for attempt in {1..15}; do
+            if findmnt -rn --mountpoint /var/lib/lxcfs -o FSTYPE | grep -qx 'fuse.lxcfs' &&
+               timeout 5 grep -q '^MemTotal:' /var/lib/lxcfs/proc/meminfo; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if ! "$ready"; then
+            systemctl status lxcfs.service --no-pager --full || true
+            journalctl -u lxcfs.service -b --no-pager -n 80 || true
+            exit 1
+          fi
+          findmnt -rn --mountpoint /var/lib/lxcfs -o TARGET,FSTYPE
           systemctl --failed --no-pager
-          systemctl is-active lxcfs.service
           printf '\nMYNEBULA_LXC_PACKAGE_PASS\n'
           GUEST
           bash -n user-data
@@ -148,7 +173,7 @@ jobs:
           if grep -q '^MYNEBULA_LXC_PACKAGE_FAIL=' serial-clean.log; then
             exit 1
           fi
-          echo 'Native LXC package and lxcfs service qualification passed; guest lifecycle remains untested.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Native LXC package, enabled/active lxcfs and readable FUSE mount qualification passed; guest lifecycle remains untested.' >> "$GITHUB_STEP_SUMMARY"
 
   build:
     needs: lxc-package
