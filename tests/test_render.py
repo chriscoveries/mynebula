@@ -106,7 +106,7 @@ class RenderTests(unittest.TestCase):
         script = (ROOT / "scripts/firstboot-node.sh").read_text()
         enrollment = script.index("if tailscale status --json")
         for local in (
-            'apt-get install -y -q "opennebula-node-kvm=7.4.1-1"',
+            'apt-get --no-remove install -y -q "opennebula-node-lxc=7.4.1-1"',
             'chown oneadmin:oneadmin /var/lib/one/.ssh/authorized_keys',
             '/usr/local/sbin/mynebula-apply-host-policy.sh',
         ):
@@ -131,6 +131,12 @@ class RenderTests(unittest.TestCase):
             firstboot,
         )
         self.assertIn('[[ "$node_version" == 7.4.1-1 ]]', verifier)
+        self.assertIn("opennebula-node-lxc", verifier)
+        self.assertIn('driver: "lxc", lxc: true', verifier)
+        self.assertNotIn("/dev/kvm", verifier)
+        self.assertNotIn("virsh", verifier)
+        self.assertIn("refusing in-place conversion", firstboot)
+        self.assertIn("--native-lxc", firstboot)
 
     def test_one_use_key_is_root_only(self):
         obj = self.module.make_config(

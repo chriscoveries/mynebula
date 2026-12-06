@@ -6,7 +6,7 @@ on:
   pull_request:
     # pull_request filters match the base branch; include the safety stack
     # so its exact-head ISO can be qualified without retargeting or merging.
-    branches: [feat/ventoy-26.04-node, sol/usb-confirm-disk, p0/preflight-stop-console, p0/verify-installer-handoff]
+    branches: [feat/ventoy-26.04-node, sol/usb-confirm-disk, p0/preflight-stop-console, p0/verify-installer-handoff, p0/confirm-strict-seed]
   workflow_dispatch:
 
 permissions:

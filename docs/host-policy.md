@@ -18,7 +18,7 @@ Owner decisions, 2026-11-23. `scripts/apply-host-policy.sh` applies them and is 
   - shutdown below 10 % battery.
 - RAPL `energy_uj` is made world-readable (udev) so the Prometheus node exporter can report watts.
 
-## Memory: lite, deduplicated guests ("Firecracker features on KVM")
+## Legacy KVM memory tuning (not required for native LXC)
 - **KSM** on, with the kernel scan-time advisor (`advisor_mode=scan-time`, `advisor_max_cpu=10`, target scan 200 s), `use_zero_pages=1`, `smart_scan=1`.
   - Trade-off: KSM shares identical pages across guests, which is a known cross-VM timing side channel. Accepted for this lab.
 - **KSM on laptops: slow scan** (`advisor_mode=none`, `pages_to_scan=100`, `sleep_millisecs=200`). ksmd drops from ~10 % to ~0.2 % CPU, fewer fan starts. Servers keep the scan-time advisor.
@@ -50,7 +50,7 @@ Owner decisions, 2026-11-23. `scripts/apply-host-policy.sh` applies them and is 
 - **LXC is preferred** for trusted Linux services.
 - **Owner rule (2026-11-24): no strangers' code in LXC.** Containers share the host kernel, so genuinely untrusted code (CI runners building outside code, internet-facing risky services) goes in a KVM VM. KVM is also used for hardware passthrough (GPU), non-Linux or different-kernel guests, and whole-VM suspend/power-off.
 - **Per-tenant work for non-hostile tenants goes in LXC** (owner, 2026-11-24), e.g. one unprivileged container per CCCC working group writing for different people. The threat is accidental cross-access, not attack; a container per tenant is firmer isolation than separate Linux users (own filesystem, processes, limits). **Network isolation is not automatic:** containers on one bridge reach each other and everything the LXC host VM reaches, including tailnet peers; see docs/lxc-host-vm.md §6. Side channels (Spectre-class) cross containers and VMs alike; they are handled by CPU mitigations and microcode, not by the choice of LXC or KVM.
-- **Constraint:** `opennebula-node-lxc` conflicts with `opennebula-node-kvm`, so LXC runs in an OpenNebula-managed **LXC host VM** on KVM nodes, in its own cluster. See docs/lxc-host-vm.md.
+- **Driver separation:** new 7551 is native bare-metal OpenNebula LXC in its own cluster. Existing KVM-hosted LXC remains supported as legacy recovery (docs/lxc-host-vm.md). `apply-host-policy.sh --native-lxc` omits VM-specific KSM setup. KVM and LXC packages must not be combined on the same host.
 - **Container defaults:** unprivileged (`LXC_UNPRIVILEGED="yes"`, overriding the marketplace's "false"), `AUTOSTART=YES`, and lxc-net DHCP kept below the OpenNebula address range.
 
 ## Monitoring

@@ -34,16 +34,20 @@ else
   echo 'FAIL Ubuntu 26.04'
   failed=$((failed + 1))
 fi
-node_version=$(dpkg-query -W -f='${Version}' opennebula-node-kvm 2>/dev/null || true)
+node_version=$(dpkg-query -W -f='${Version}' opennebula-node-lxc 2>/dev/null || true)
 if [[ "$node_version" == 7.4.1-1 ]]; then
-  echo 'PASS OpenNebula KVM node 7.4.1-1'
+  echo 'PASS OpenNebula LXC node 7.4.1-1'
 else
-  echo 'FAIL OpenNebula KVM node package differs from 7.4.1-1'
+  echo 'FAIL OpenNebula LXC node package differs from 7.4.1-1'
   failed=$((failed + 1))
 fi
-check 'KVM character device exists' test -c /dev/kvm
+check 'LXC package installed' bash -c '[[ "$(dpkg-query -W -f="\${Status}" opennebula-node-lxc)" == "install ok installed" ]]'
+check 'KVM node package absent' bash -c '[[ "$(dpkg-query -W -f="\${Status}" opennebula-node-kvm 2>/dev/null || true)" != "install ok installed" ]]'
+check 'LXC command available' lxc-start --version
+check 'cgroup v2' bash -c '[[ "$(stat -fc %T /sys/fs/cgroup)" == cgroup2fs ]]'
+check 'User namespace available' test -r /proc/self/ns/user
 check 'SSH active' systemctl is-active --quiet ssh
-check 'oneadmin QEMU libvirt connection' runuser -u oneadmin -- virsh -c qemu:///system list --all
+check 'oneadmin account' getent passwd oneadmin
 check 'Frontend oneadmin SSH key' grep -qxF -f /etc/mynebula/frontend-oneadmin.pub /var/lib/one/.ssh/authorized_keys
 check 'Tailscale daemon active' systemctl is-active --quiet tailscaled
 tailscale_state=enrolled
@@ -64,7 +68,7 @@ update_policy() {
   origins=$(grep -E '^Unattended-Upgrade::(Allowed-Origins|Origins-Pattern):: ' <<<"$config") || return 1
   [[ "$origins" == 'Unattended-Upgrade::Origins-Pattern:: "origin=Ubuntu,archive=${distro_codename}-security";' ]] || return 1
   grep -Fxq 'Unattended-Upgrade::Automatic-Reboot "false";' <<<"$config" || return 1
-  for package in linux- opennebula libvirt qemu ovmf seabios edk2 swtpm virtiofsd; do
+  for package in linux- opennebula lxc liblxc libvirt qemu ovmf seabios edk2 swtpm virtiofsd; do
     grep -Fxq "Unattended-Upgrade::Package-Blacklist:: \"^$package\";" <<<"$config" || return 1
   done
   grep -Fxq "\$nrconf{restart} = 'l';" /etc/needrestart/conf.d/99-mynebula.conf
@@ -99,7 +103,7 @@ if [[ -n "$report" ]]; then
     ($tailscale == "enrolled") as $enrolled |
     {verified: $enrolled, local_verified: true, tailscale: $tailscale,
      ubuntu: $os, opennebula: $pkg, battery: $battery,
-     kvm: true, oneadmin: true, tagged_tailnet: $enrolled, private_media_consumed: $enrolled,
+     driver: "lxc", lxc: true, oneadmin: true, tagged_tailnet: $enrolled, private_media_consumed: $enrolled,
      update_policy: true}
   ' >"$temp"
   chmod 0644 "$temp"

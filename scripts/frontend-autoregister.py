@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Frontend side of MyNebula zero-touch enrolment (runs on webclip as root, via timer).
+"""Explicit native-LXC pilot enrollment on webclip as root.
 
-Enroll verified, tagged peers into a dedicated OpenNebula cluster for each node.
+Use a reviewed exact node and a previously verified SSH host key. Do not install as a timer.
 """
 
 import argparse
@@ -43,7 +43,7 @@ def verified(peer, name):
             "-o",
             "ConnectTimeout=10",
             "-o",
-            "StrictHostKeyChecking=accept-new",
+            "StrictHostKeyChecking=yes",
             name,
             "cat /var/lib/mynebula/verification.json",
         ],
@@ -58,7 +58,7 @@ def verified(peer, name):
         return False
     checks = (
         "verified",
-        "kvm",
+        "lxc",
         "oneadmin",
         "tagged_tailnet",
         "private_media_consumed",
@@ -67,6 +67,7 @@ def verified(peer, name):
     return (
         isinstance(report, dict)
         and all(report.get(check) is True for check in checks)
+        and report.get("driver") == "lxc"
         and report.get("ubuntu") == "26.04"
         and re.fullmatch(
             r"(?:[0-9]+:)?7\.4\.1(?:[+~-][A-Za-z0-9.+~:-]+)?",
@@ -79,10 +80,10 @@ def verified(peer, name):
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--only-node", help="limit this invocation to the disposable proof hostname"
+        "--only-node", required=True, help="exact separately approved native LXC node hostname"
     )
     selected = parser.parse_args().only_node
-    if selected is not None and not NODE.fullmatch(selected):
+    if not NODE.fullmatch(selected):
         parser.error("--only-node requires an exact generated node name")
     ready = False
     status = json.loads(run(["tailscale", "status", "--json"]).stdout)
@@ -93,8 +94,7 @@ def main() -> int:
             or not peer.get("Online")
             or peer.get("OS") != "linux"
             or not NODE.fullmatch(hostname)
-            or selected is not None
-            and hostname != selected
+            or hostname != selected
         ):
             continue
         name = peer.get("DNSName", "").rstrip(".")
@@ -107,7 +107,9 @@ def main() -> int:
         if host is not None:
             if cluster is None or str(host["CLUSTER_ID"]) != str(cluster["ID"]):
                 raise ValueError("existing host is outside its dedicated cluster")
-            ready = selected is not None and verified(peer, name)
+            if host.get("IM_MAD") != "lxc" or host.get("VM_MAD") != "lxc":
+                raise ValueError("existing host is not a native LXC node; refusing conversion")
+            ready = str(host.get("STATE")) == "2" and verified(peer, name)
             continue
         if not verified(peer, name):
             continue
@@ -127,20 +129,21 @@ def main() -> int:
                 "create",
                 name,
                 "-i",
-                "kvm",
+                "lxc",
                 "-v",
-                "kvm",
+                "lxc",
                 "--cluster",
                 cluster_id,
             ],
             user="oneadmin",
         )
         host = named(pool("onehost", "HOST"), name)
-        if host is None or str(host["CLUSTER_ID"]) != cluster_id:
-            raise ValueError("new host was not assigned to its dedicated cluster")
-        ready = True
+        if (host is None or str(host["CLUSTER_ID"]) != cluster_id
+                or host.get("IM_MAD") != "lxc" or host.get("VM_MAD") != "lxc"):
+            raise ValueError("new host driver or cluster readback differs")
+        ready = str(host.get("STATE")) == "2"
         print("verified node registered in its dedicated cluster")
-    return 0 if selected is None or ready else 1
+    return 0 if ready else 1
 
 
 if __name__ == "__main__":

@@ -6,6 +6,8 @@ Unattended-Upgrade::Origins-Pattern {
 Unattended-Upgrade::Package-Blacklist {
     "^linux-";
     "^opennebula";
+    "^lxc";
+    "^liblxc";
     "^libvirt";
     "^qemu";
     "^ovmf";
