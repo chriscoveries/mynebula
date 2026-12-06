@@ -230,13 +230,16 @@ jobs:
           test "$(attach_proof cat /tmp/proof)" = persisted
           stop_proof
           # Arm a CI-only boot verifier without starting it on this boot.
+          # Reserve the second UART for evidence; ttyS0 is the login console.
+          test -c /dev/ttyS1
           cat /proc/sys/kernel/random/boot_id > "$proof/first-boot-id"
           {
-            printf '#!/bin/bash\nset -euo pipefail\nexec >/dev/ttyS0 2>&1\n'
+            printf '#!/bin/bash\nset -euo pipefail\n'
             printf 'proof=%q\nrootfs=%q\n' "$proof" "$rootfs"
             declare -f check_package_state start_proof attach_proof verify_proof stop_proof
             cat <<'REBOOT'
-          trap 'rc=$?; if (( rc != 0 )); then printf "\nMYNEBULA_LXC_REBOOT_FAIL=%s\n" "$rc"; fi; sync; systemctl poweroff --no-block' EXIT
+          trap 'rc=$?; if (( rc != 0 )); then printf "\nMYNEBULA_LXC_REBOOT_FAIL=%s\n" "$rc" || true; fi; sync; systemctl poweroff --no-block' EXIT
+          echo 'Checking second-boot identity and package state'
           first_boot=$(cat "$proof/first-boot-id")
           current_boot=$(cat /proc/sys/kernel/random/boot_id)
           [[ "$first_boot" =~ ^[0-9a-f-]{36}$ && "$current_boot" =~ ^[0-9a-f-]{36}$ ]]
@@ -244,6 +247,7 @@ jobs:
           check_package_state opennebula-node-lxc 7.4.1-1 opennebula-node-kvm opennebula-common opennebula-rubygems lxc
           test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs
           # No start or Wants= here: prove normal enabled service activation.
+          echo 'Checking automatic LXCFS activation'
           systemctl is-enabled lxcfs.service
           ready=false
           for attempt in {1..30}; do
@@ -260,6 +264,7 @@ jobs:
             journalctl -u lxcfs.service -b --no-pager -n 80 || true
             exit 1
           fi
+          echo 'Checking persisted unprivileged container'
           start_proof
           verify_proof
           test "$(attach_proof cat /tmp/proof)" = persisted
@@ -276,10 +281,17 @@ jobs:
           [Service]
           Type=oneshot
           ExecStart=/usr/local/sbin/mynebula-ci-reboot-proof
+          StandardInput=null
+          StandardOutput=tty
+          StandardError=inherit
+          TTYPath=/dev/ttyS1
+          TTYReset=no
+          TTYVHangup=no
           TimeoutStartSec=240
           [Install]
           WantedBy=multi-user.target
           UNIT
+          systemd-analyze verify /etc/systemd/system/mynebula-ci-reboot-proof.service
           systemctl daemon-reload
           systemctl enable mynebula-ci-reboot-proof.service
           systemctl is-enabled mynebula-ci-reboot-proof.service
@@ -313,7 +325,7 @@ jobs:
               -drive if=virtio,format=qcow2,file="$image" \
               -drive if=virtio,format=raw,readonly=on,file=seed.img \
               -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
-              -display none -monitor none -serial stdio -no-reboot 2>&1 | tee "$2"
+              -display none -monitor none -serial stdio -serial "file:$2.proof" -no-reboot 2>&1 | tee "$2"
           }
           boot_vm 35m serial.log
           tr -d '\r' < serial.log > serial-clean.log
@@ -324,10 +336,15 @@ jobs:
           fi
           # Cold boot the same writable guest disk after the first poweroff.
           # Retain the same NoCloud identity; do not reset cloud-init state.
-          boot_vm 8m reboot.log
+          rc=0
+          boot_vm 8m reboot.log || rc=$?
+          # Preserve evidence even when the guest hangs or exits unsuccessfully.
+          cat reboot.log.proof
+          test "$rc" -eq 0
           tr -d '\r' < reboot.log > reboot-clean.log
-          test "$(grep -Fxc MYNEBULA_LXC_REBOOT_PASS reboot-clean.log)" -eq 1
-          if grep -Eq '^MYNEBULA_LXC_(REBOOT_FAIL=|PACKAGE_FAIL=|PACKAGE_PASS$|NATIVE_GUEST_PASS$)' reboot-clean.log; then
+          tr -d '\r' < reboot.log.proof > reboot-proof-clean.log
+          test "$(grep -Fxc MYNEBULA_LXC_REBOOT_PASS reboot-proof-clean.log)" -eq 1
+          if grep -Eq '^MYNEBULA_LXC_(REBOOT_FAIL=|PACKAGE_FAIL=|PACKAGE_PASS$|NATIVE_GUEST_PASS$)' reboot-clean.log reboot-proof-clean.log; then
             exit 1
           fi
           echo 'Native LXC package, LXCFS, unprivileged static-rootfs lifecycle, UID/GID map, AppArmor, private network namespace, cgroup settings and persistence across a fresh host boot passed; OpenNebula frontend guest lifecycle remains untested.' >> "$GITHUB_STEP_SUMMARY"
