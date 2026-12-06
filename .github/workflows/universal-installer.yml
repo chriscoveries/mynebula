@@ -313,10 +313,13 @@ jobs:
           stage=host-to-guests
           ip -brief addr show mnproof0
           ip -o link show master mnproof0
-          # Retry connection refusal during server startup only; bound all waits.
+          # Bound startup retries. A real output file lets curl discard a
+          # partial response before retrying, unlike piping directly to stdout.
           host_get() {
             curl --noproxy '*' --fail --silent --show-error --max-time 5 \
-              --retry 4 --retry-connrefused --retry-delay 1 --retry-max-time 15 "$1"
+              --retry 4 --retry-connrefused --retry-delay 1 --retry-max-time 15 \
+              --output "$proof/http-body" "$1" || return
+            cat "$proof/http-body"
           }
           body=$(host_get http://192.0.2.2:8080/proof)
           test "$body" = persisted
@@ -406,6 +409,19 @@ jobs:
           printf '\nMYNEBULA_LXC_PACKAGE_PASS\n'
           GUEST
           bash -n user-data
+          # Check the exact ERR trap before spending time on a VM. Preserve
+          # failure status and ensure nested functions report the stage.
+          sed -n '/^trap .*LXC proof failed: stage=/p' user-data > diagnostic-check.sh
+          test "$(wc -l < diagnostic-check.sh)" -eq 1
+          rc=0
+          bash -Eeuo pipefail -c '
+            stage=regression
+            source ./diagnostic-check.sh
+            fail() { false; }
+            fail
+          ' > diagnostic.log 2>&1 || rc=$?
+          test "$rc" -eq 1
+          grep -Eq '^LXC proof failed: stage=regression line=[0-9]+ rc=1$' diagnostic.log
           # Execute the exact guest predicate on the runner's real dpkg database
           # before the costly VM boot; this catches nounset/format regressions.
           sed -n '/^check_package_state() {$/,/^}$/p' user-data > package-check.sh
