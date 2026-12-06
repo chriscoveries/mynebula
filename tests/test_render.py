@@ -428,6 +428,52 @@ class PrepareTests(unittest.TestCase):
                 self.media.stop_before_install()
         self.assertIn("Power-off failed", console.getvalue())
 
+    def test_live_mount_is_matched_by_device_number_before_disk_selection(self):
+        rows = [{"path": "/dev/sda", "maj:min": "8:0", "children": [
+            {"path": "/dev/mapper/ventoy", "maj:min": "253:0"},
+        ]}]
+        with (
+            patch.object(self.media, "run", side_effect=[
+                json.dumps({"blockdevices": rows}), "253:0\n",
+            ]) as run,
+            patch.object(self.media, "install_target", return_value=self.target) as select,
+        ):
+            self.assertEqual(self.media.target_snapshot("/dev/vdb", self.serial), self.target)
+        self.assertEqual(run.call_args.args, (
+            "findmnt", "-n", "-o", "MAJ:MIN", "--mountpoint", "/cdrom",
+        ))
+        select.assert_called_once_with(rows, "/dev/vdb", self.serial, "/dev/mapper/ventoy")
+
+    def test_unknown_or_ambiguous_live_mount_never_selects_disk(self):
+        disk = {"path": "/dev/sr0", "maj:min": "11:0"}
+        cases = [
+            ([disk], ""), ([disk], "11:0\n11:1"), ([disk], "11:1"),
+            ([disk, {"path": "/dev/other", "maj:min": "11:0"}], "11:0"),
+            ([{"path": "/dev/sr0"}], "11:0"),
+        ]
+        for rows, mount in cases:
+            with (
+                self.subTest(rows=rows, mount=mount),
+                patch.object(self.media, "run", side_effect=[
+                    json.dumps({"blockdevices": rows}), mount,
+                ]),
+                patch.object(self.media, "install_target") as select,
+            ):
+                with self.assertRaises(ValueError):
+                    self.media.target_snapshot("/dev/vdb", self.serial)
+                select.assert_not_called()
+
+    def test_invalid_block_inventory_never_selects_disk(self):
+        for raw in ("{}", "null", '{"blockdevices": null}', "broken"):
+            with (
+                self.subTest(raw=raw),
+                patch.object(self.media, "run", return_value=raw),
+                patch.object(self.media, "install_target") as select,
+            ):
+                with self.assertRaises(ValueError):
+                    self.media.target_snapshot("/dev/vdb", self.serial)
+                select.assert_not_called()
+
     def test_missing_approved_serial_refuses(self):
         with self.assertRaisesRegex(
             ValueError, "requires an approved exact disk_serial"
