@@ -43,6 +43,48 @@ class RenderTests(unittest.TestCase):
         self.key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA test@example"
         self.password_hash = "$6$saltsalt$" + "a" * 85
 
+    def test_discovery_workflow_parses_and_fingerprint_gate_fails_closed(self):
+        # Parse the actual workflow, not a copied shell fragment. A malformed
+        # workflow can prevent the VM job from ever reaching its first step.
+        workflow = yaml.safe_load(
+            (ROOT / ".github/workflows/universal-installer.yml").read_text())
+        steps = workflow["jobs"]["build"]["steps"]
+        for name in ("Require fresh SSH host keys across independent boots",
+                     "Preserve failed discovery VM screen"):
+            self.assertEqual(sum(step.get("name") == name for step in steps), 1)
+        gate = next(step for step in steps
+                    if step.get("name") == "Require fresh SSH host keys across independent boots")
+        self.assertEqual(gate["shell"], "bash")
+        script = gate["run"]
+        subprocess.run(["bash", "-n", "-c", script], check=True, timeout=10)
+        # Execute only the fingerprint gate on synthetic receipts, never the
+        # workflow's installer, VM, or privileged steps.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = [root / f"discovery-host-keys-{mode}.txt"
+                     for mode in ("bios", "uefi", "uefi-secure")]
+            keys = [f"SHA256:{letter * 43}\n" for letter in "ABCDEFGHI"]
+            env = {**os.environ, "RUNNER_TEMP": directory,
+                   "GITHUB_STEP_SUMMARY": str(root / "summary")}
+            for case in ("valid", "duplicate", "malformed", "missing", "extra"):
+                with self.subTest(case=case):
+                    for i, path in enumerate(paths):
+                        path.write_text("".join(keys[i * 3:i * 3 + 3]))
+                    if case == "duplicate":
+                        paths[-1].write_text("".join([keys[0], *keys[7:]]))
+                    elif case == "malformed":
+                        paths[-1].write_text("invalid\n" + "".join(keys[7:]))
+                    elif case == "missing":
+                        paths[-1].unlink()
+                    elif case == "extra":
+                        with paths[-1].open("a") as receipt:
+                            receipt.write(keys[0])
+                    result = subprocess.run(
+                        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+                        env=env, capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode == 0, case == "valid",
+                                     result.stdout + result.stderr)
+
     def test_disk_specific_config_and_base_packages(self):
         obj = self.module.make_config("hypervisor-1", "DISK_1234", self.key, self.password_hash)
         data = obj["autoinstall"]
