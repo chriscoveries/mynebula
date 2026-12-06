@@ -44,6 +44,18 @@ jobs:
           set -euo pipefail
           exec >/dev/ttyS0 2>&1
           trap 'rc=$?; if (( rc != 0 )); then printf "\nMYNEBULA_LXC_PACKAGE_FAIL=%s\n" "$rc"; fi; sync; systemctl poweroff --no-block' EXIT
+          # Keep dpkg's format fields literal: Bash must not expand them.
+          check_package_state() {
+            local required="$1" version="$2" forbidden="$3" pkg status
+            shift 3
+            for pkg in "$required" "$@"; do
+              status=$(dpkg-query -W -f='${Status}' "$pkg") || return 1
+              [[ "$status" == 'install ok installed' ]] || return 1
+              dpkg-query -W "$pkg" || return 1
+            done
+            [[ "$(dpkg-query -W -f='${Version}' "$required")" == "$version" ]] || return 1
+            [[ "$(dpkg-query -W -f='${Status}' "$forbidden" 2>/dev/null || true)" != 'install ok installed' ]]
+          }
           . /etc/os-release
           test "$VERSION_ID" = 26.04
           uname -r
@@ -94,12 +106,7 @@ jobs:
           apt-get check
           audit=$(dpkg --audit)
           test -z "$audit" || { printf "%s\n" "$audit" >&2; exit 1; }
-          for pkg in opennebula-node-lxc opennebula-common opennebula-rubygems lxc; do
-            test "$(dpkg-query -W -f="${Status}" "$pkg")" = "install ok installed"
-            dpkg-query -W "$pkg"
-          done
-          test "$(dpkg-query -W -f="${Version}" opennebula-node-lxc)" = 7.4.1-1
-          test "$(dpkg-query -W -f="${Status}" opennebula-node-kvm 2>/dev/null || true)" != "install ok installed"
+          check_package_state opennebula-node-lxc 7.4.1-1 opennebula-node-kvm opennebula-common opennebula-rubygems lxc
           getent passwd oneadmin
           getent group oneadmin
           test -d /var/lib/one
@@ -110,6 +117,19 @@ jobs:
           printf '\nMYNEBULA_LXC_PACKAGE_PASS\n'
           GUEST
           bash -n user-data
+          # Execute the exact guest predicate on the runner's real dpkg database
+          # before the costly VM boot; this catches nounset/format regressions.
+          sed -n '/^check_package_state() {$/,/^}$/p' user-data > package-check.sh
+          bash -euo pipefail -c '
+            source ./package-check.sh
+            version=$(dpkg-query -W -f="\${Version}" bash)
+            absent=mynebula-absent-package-proof
+            if dpkg-query -W "$absent" 2>/dev/null; then exit 1; fi
+            check_package_state bash "$version" "$absent" dpkg
+            if check_package_state bash "wrong-$version" "$absent" dpkg; then exit 1; fi
+            if check_package_state bash "$version" dpkg; then exit 1; fi
+            if check_package_state bash "$version" "$absent" "$absent"; then exit 1; fi
+          '
           cloud-localds seed.img user-data meta-data
           accel=(-accel tcg -cpu max)
           if [[ -r /dev/kvm && -w /dev/kvm ]]; then
