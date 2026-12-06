@@ -2,7 +2,7 @@
 
 ## Status
 
-Frontend on `webclip` is deferred. Hypervisor host preparation can proceed independently with native Ubuntu 26.10 KVM/libvirt.
+Prepare the frontend separately. Hypervisor host preparation can proceed independently with native Ubuntu 26.10 KVM/libvirt.
 
 **OpenNebula 7.4 documents Ubuntu 24.04 and 26.04 LTS hosts, not Ubuntu 26.10.** The usual `opennebula-node-kvm` package may be incompatible with 26.10 library versions or OpenNebula packaging. Never point a live 26.10 machine at the 26.04 repository without a disposable compatibility test and approval.
 

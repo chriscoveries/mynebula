@@ -103,13 +103,15 @@ fi
 
 # 4. Frontend name over the tailnet (FRONTEND_NAME / FRONTEND_TS_IP)
 if [ -n "${FRONTEND_TS_IP:-}" ]; then
-  N=${FRONTEND_NAME:-webclip}
+  N=${FRONTEND_NAME:?Set FRONTEND_NAME when FRONTEND_TS_IP is configured}
   grep -q " $N\b" /etc/hosts || echo "$FRONTEND_TS_IP $N # mynebula frontend (tailnet)" >> /etc/hosts
   log "hosts: $N -> $FRONTEND_TS_IP"
 fi
 
 # 5. Base-image dir on root (datastore symlink is created per datastore id by the frontend step)
-install -d -o oneadmin -g oneadmin -m 0750 /srv/one-images 2>/dev/null || true
+if [ -n "${BASE_IMAGE_DIRECTORY:-}" ]; then
+  install -d -o oneadmin -g oneadmin -m 0750 "$BASE_IMAGE_DIRECTORY"
+fi
 # 6. Whole-platform power (RAPL psys) for Prometheus via the node_exporter textfile collector
 install -d -m 0755 /var/lib/node_exporter/textfile
 cat > /usr/local/sbin/mynebula-psys-prom <<'Q'

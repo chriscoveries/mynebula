@@ -1,8 +1,8 @@
 # MyNebula
 
-**Findings so far:** [docs/FINDINGS.md](docs/FINDINGS.md) (concise, tagged measured/source/estimate).
+The [confirmed-install USB](docs/installer.md) provisions fresh Ubuntu 26.04 nodes for OpenNebula native LXC.
 
-Documentation-first project for reproducible, low-touch installation of Ubuntu 26.10 KVM hypervisor nodes, with a future OpenNebula 7.4 management frontend on `webclip`.
+Documentation-first project for reproducible, low-touch installation of Ubuntu 26.10 KVM hypervisor nodes, with a future OpenNebula 7.4 management frontend. This is the legacy design.
 
 **Status: initial design and installer work in progress; no hardware deployed.**
 
@@ -25,7 +25,7 @@ OpenNebula 7.4 lists Ubuntu **24.04 and 26.04 LTS** for its KVM node packages. U
 3. Collect host inventory using [preflight](scripts/preflight.sh), and confirm the specific OS disk serial.
 4. Render a per-host [autoinstall config](docs/installer.md), then build an ISO and test it in a disposable VM.
 5. Deploy and validate the bare-metal KVM host.
-6. Test OpenNebula integration separately. The frontend on `webclip` is deferred.
+6. Test OpenNebula integration separately. Set the frontend up in a separate window.
 
 ## Repository layout
 

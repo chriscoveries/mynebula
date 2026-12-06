@@ -7,7 +7,7 @@ Last reviewed: 2026-11-23.
 | Repo | chriscoveries/mynebula | Docs and scripts as agent handoff |
 | Host OS | Ubuntu Server 26.10 amd64 | Linux 7.3 required; nine-month lifecycle, upgrade plan needed before July 2027 |
 | Virtualization | QEMU/KVM with libvirt | OpenNebula node target and direct GPU passthrough |
-| Orchestrator | OpenNebula 7.4 CE later | Remote webclip frontend; dedicated compatibility test required |
+| Orchestrator | OpenNebula 7.4 CE later | Remote frontend; dedicated compatibility test required |
 | OpenNebula support | Experimental on host 26.10 | Supported nodes list Ubuntu 24.04/26.04, Debian 12/13 |
 | Installer | Universal Ubuntu 26.04 raw image; portable Subiquity selection | Existing Ubuntu disk by default; exact serial and typed local confirmation for installation |
 | Universal enrollment | OpenNebula node 7.4.1, separate cluster per verified tagged host | Install and verify the approved frontend public key and exact package before registration |

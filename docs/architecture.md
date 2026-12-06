@@ -3,7 +3,7 @@
 ## Target topology
 
 ```text
-  webclip (existing remote Linux host; frontend later)
+  Remote OpenNebula frontend
      OpenNebula 7.4 / FireEdge / API
                      |
            Tailscale management plane
