@@ -56,26 +56,26 @@ Boot from the installed disk with the seed attached until the first join. The in
 
 ## Approve and reconcile
 
-In the tailnet admin console confirm the intended device is waiting for approval. Match its node name and console fingerprint through the operator's physical or disposable console. Approve only that device, then create a root-owned JSON record on the frontend with its generated name, stable tailnet node ID, explicit approval state and console fingerprint.
+In the tailnet admin console confirm the intended device is waiting for approval. Match its generated name against the local console before approving it. Enter the ED25519 SHA-256 fingerprint independently from that console. Create a root-owned JSON record on the frontend with its generated name, stable tailnet node ID, approved tailnet IPv4 address, approval state and console fingerprint. Keep the record in a directory writable only by root.
 
 ```json
 {
   "node": "GENERATED_NODE_NAME",
   "node_id": "STABLE_TAILNET_NODE_ID",
   "state": "approved",
-  "fingerprint": "CONSOLE_SHA256_FINGERPRINT"
+  "fingerprint": "CONSOLE_SHA256_FINGERPRINT",
+  "tailnet_address": "APPROVED_TAILNET_IPV4"
 }
 ```
 
-The frontend needs a separately provisioned bearer with `devices:core:read` in a root-only file. Use the existing operator credential custody path. The reconciler makes a bounded read of the exact device, checks authorization, and joins the node ID, node public key and address to the current tailnet peer. It verifies the console fingerprint before opening a strict, pinned SSH connection as oneadmin. Only then does it read LXC readiness and reconcile the dedicated OpenNebula cluster and host. It checks authorization again before each create. A missing credential or failed control-plane read reports `authorization-unverified`. [Tailscale device approval](https://tailscale.com/docs/features/access-control/device-management/device-approval), [read-only device scope](https://tailscale.com/docs/reference/trust-credentials)
+The frontend joins the approval record to the current tagged peer by its stable node ID, generated name and literal tailnet address. It verifies the route uses `tailscale0`, checks the console fingerprint, then reads LXC readiness over strictly pinned SSH as oneadmin. It rechecks the record, peer, route and SSH before each create. OpenNebula gets the same literal address and verified host key. The generated node name names its dedicated cluster. This pilot uses device approval and the pinned data-plane handshake without a Tailscale API credential. [Tailscale device approval](https://tailscale.com/docs/features/access-control/device-management/device-approval)
 
 ```sh
 sudo python3 scripts/frontend-autoregister.py \
-  --only-node "$APPROVED_NODE" --approved-record "$APPROVAL_FILE" \
-  --device-token-file "$TAILNET_READ_TOKEN_FILE"
+  --only-node "$APPROVED_NODE" --approved-record "$APPROVAL_FILE"
 ```
 
-The initial pending report records `local_verified: true`, `tailscale: "pending"` and `verified: false`. After approval, the live authorization read and the pinned local readiness report allow reconciliation even before the node refreshes its report. An approved node can refresh it on reboot or by running the firstboot service. A revoked device refuses reconciliation. If already enrolled, withdraw and drain that host through the normal OpenNebula operations. Revoke the reusable key to retire the stick and deauthorize each unwanted device independently.
+The initial pending report records `local_verified: true`, `tailscale: "pending"` and `verified: false`. After approval, the pinned SSH handshake and local readiness report allow reconciliation before the node refreshes its report. An approved node can refresh it on reboot or by running the firstboot service. If a node is already enrolled when its device is deauthorized, withdraw and drain that host through normal OpenNebula operations. Revoke the reusable key to retire the stick and deauthorize each unwanted device independently.
 
 The older per-host and Ventoy renderers remain legacy paths. The confirmed-install route is a fresh Ubuntu 26.04 native LXC install. Existing KVM nodes stay on their current driver.
 
@@ -86,12 +86,15 @@ The operator downloads the CI artifact directly to the disposable VM platform an
 | Case | Required result |
 | --- | --- |
 | Boot both disposable PCs | Distinct devices and console keys, both waiting for approval. Both refuse frontend enrollment. |
+| Probe a pending device from the frontend | The recorded tailnet address cannot complete pinned SSH while approval is pending. Exercise the connection separately from checking whether an approval record exists. |
 | Approve one and deny the other | Only the approved, fingerprint-matched device can register in a dedicated native LXC cluster. |
 | Use the wrong console fingerprint | Refusal before SSH login or OpenNebula writes. |
 | Reboot while waiting for approval | The same device and host key resume from the installed system. |
-| Revoke the reusable key and deauthorize the device | A new join with the revoked key fails. The deauthorized device refuses reconciliation. |
+| Revoke the reusable key and deauthorize the device | A fresh join with the revoked key fails. Record elapsed time from deauthorization to the frontend's first failed pinned SSH probe and verify reconciliation refuses with the prior approval record still present. |
 | Decline the disk | Local installer holds. Compare the powered-off disposable disks and retain the console refusal. |
 
 Also prove the default boot path and a blank private partition refusal. The optional [disk-equality test utility](../scripts/prove-disk-equality.py) compares guest-visible sectors and virtual size of trusted, powered-off disposable disk images. A matching result establishes endpoint equality.
+
+If the pending device is reachable or the deauthorized device remains reachable, stop the pilot and return the evidence to the approver before using the media.
 
 For the accepted node, retain signed package and LXCFS readback, both native LXC driver fields and OpenNebula monitor state ON. Run the separate unprivileged container and trusted build checks under their existing approvals. Retain the artifact digest, redacted matrix, boot modes and teardown. Keep the prior verified artifact as rollback until this candidate passes.

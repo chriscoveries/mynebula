@@ -16,23 +16,16 @@ import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-import urllib.request
 
 TAG = "tag:nebula-node"
 NODE = re.compile(r"nebula-[0-9a-f]{12}")
 ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 FINGERPRINT = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")
-DNS = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
-API = "https://api.tailscale.com/api/v2/device/"
+TAILNET_INTERFACE = "tailscale0"
 
 
 class Refused(ValueError):
     """A fixed diagnostic safe for the operator receipt."""
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 def run(cmd, user=None, check=True):
@@ -73,7 +66,7 @@ def approval(path, selected):
         raise Refused("approved-record-unverified") from None
     if (
         not isinstance(record, dict)
-        or set(record) != {"node", "node_id", "state", "fingerprint"}
+        or set(record) != {"node", "node_id", "state", "fingerprint", "tailnet_address"}
         or record["node"] != selected
         or record["state"] != "approved"
         or not isinstance(record["node_id"], str)
@@ -82,40 +75,22 @@ def approval(path, selected):
         or not FINGERPRINT.fullmatch(record["fingerprint"])
     ):
         raise Refused("approved-record-unverified")
+    try:
+        address = str(IPv4Address(record["tailnet_address"]))
+    except ValueError:
+        raise Refused("approved-record-address-invalid") from None
+    if address != record["tailnet_address"]:
+        raise Refused("approved-record-address-invalid")
     return record
 
 
-def live_device(token_path, record):
-    try:
-        token = read_private(token_path, 2048, 0o077).decode("ascii").removesuffix("\n")
-        if not re.fullmatch(r"[A-Za-z0-9._~-]{12,2048}", token):
-            raise ValueError("invalid bearer")
-        request = urllib.request.Request(
-            API + record["node_id"],
-            headers={"Authorization": "Bearer " + token, "Accept": "application/json"},
-            method="GET",
-        )
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-        with opener.open(request, timeout=10) as response:
-            data = response.read(65537)
-        if len(data) > 65536:
-            raise ValueError("oversized response")
-        device = json.loads(data, object_pairs_hook=unique_fields)
-        if (
-            not isinstance(device, dict)
-            or device.get("nodeId") != record["node_id"]
-            or device.get("hostname") != record["node"]
-            or type(device.get("authorized")) is not bool
-        ):
-            raise ValueError("device response differs")
-    except (OSError, ValueError, RecursionError):
-        raise Refused("authorization-unverified") from None
-    if device["authorized"] is not True:
-        raise Refused("device-not-approved")
-    return device
+def tailnet_route(address):
+    routes = json.loads(run(["ip", "-j", "-4", "route", "get", address]).stdout)
+    if len(routes) != 1 or routes[0].get("dev") != TAILNET_INTERFACE:
+        raise Refused("tailnet-route-unverified")
 
 
-def peer_address(record, device):
+def peer_address(record):
     status = json.loads(run(["tailscale", "status", "--json"]).stdout, object_pairs_hook=unique_fields)
     peers = [
         peer for peer in (status.get("Peer") or {}).values()
@@ -124,33 +99,21 @@ def peer_address(record, device):
     if status.get("BackendState") != "Running" or len(peers) != 1:
         raise Refused("approved-device-unavailable")
     peer = peers[0]
-    name = str(peer.get("DNSName", "")).removesuffix(".")
     if (
         peer.get("InNetworkMap") is not True
         or peer.get("Online") is not True
         or peer.get("Expired") is True
         or peer.get("OS") != "linux"
         or peer.get("HostName") != record["node"]
-        or not name.startswith(record["node"] + ".")
-        or len(name) > 253
-        or not DNS.fullmatch(name)
-        or name != str(device.get("name", "")).removesuffix(".")
-        or TAG not in (peer.get("Tags") or [])
-        or TAG not in (device.get("tags") or [])
-        or not peer.get("PublicKey")
-        or peer["PublicKey"] != device.get("nodeKey")
+        or not isinstance(peer.get("Tags"), list)
+        or TAG not in peer["Tags"]
     ):
         raise Refused("approved-device-identity-differs")
-    addresses = set()
-    for address in peer.get("TailscaleIPs") or []:
-        if address in (device.get("addresses") or []):
-            try:
-                addresses.add(str(IPv4Address(address)))
-            except ValueError:
-                continue
-    if len(addresses) != 1:
-        raise Refused("approved-device-ipv4-unverified")
-    return name, addresses.pop()
+    address = record["tailnet_address"]
+    if not isinstance(peer.get("TailscaleIPs"), list) or address not in peer["TailscaleIPs"]:
+        raise Refused("approved-device-address-differs")
+    tailnet_route(address)
+    return address
 
 
 def scanned_key(address, fingerprint):
@@ -173,11 +136,11 @@ def scanned_key(address, fingerprint):
     return f"ssh-ed25519 {blob}"
 
 
-def verified(name, address, key):
+def verified(address, key):
     # oneadmin can read this root-owned pin but cannot replace it.
     with TemporaryDirectory(prefix="mynebula-pin-", dir="/run") as directory:
         pin = Path(directory) / "known_hosts"
-        pin.write_text(f"{name} {key}\n", encoding="ascii")
+        pin.write_text(f"{address} {key}\n", encoding="ascii")
         pin.chmod(0o644)
         Path(directory).chmod(0o755)
         probe = run(
@@ -185,9 +148,9 @@ def verified(name, address, key):
                 "ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
                 "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
                 "-o", "HostKeyAlgorithms=ssh-ed25519",
+                "-o", f"BindInterface={TAILNET_INTERFACE}",
                 "-o", "GlobalKnownHostsFile=/dev/null", "-o", f"UserKnownHostsFile={pin}",
-                "-o", f"HostKeyAlias={name}", "-o", f"HostName={address}",
-                name, "cat /var/lib/mynebula/verification.json",
+                address, "cat /var/lib/mynebula/verification.json",
             ],
             user="oneadmin",
             check=False,
@@ -199,7 +162,7 @@ def verified(name, address, key):
     except (ValueError, RecursionError):
         return False
     checks = ("local_verified", "lxc", "oneadmin", "update_policy")
-    # Local readiness is independent of the authoritative tailnet check.
+    # Local readiness can be reported while device approval is pending.
     return (
         isinstance(report, dict)
         and all(report.get(check) is True for check in checks)
@@ -221,7 +184,9 @@ file="$HOME/.ssh/known_hosts"
 test -d "$HOME/.ssh"
 test ! -L "$file"
 test -e "$file" || : >"$file"
-test -f "$file" && test -r "$file" && test -w "$file"
+test -f "$file"
+test -r "$file"
+test -w "$file"
 entry="$1 $2"
 present=$(ssh-keygen -F "$1" -f "$file" | sed '/^#/d')
 if [ -z "$present" ]; then
@@ -255,13 +220,12 @@ def named(rows, name):
 
 def reconcile(args):
     record = approval(args.approved_record, args.only_node)
-    device = live_device(args.device_token_file, record)
-    name, address = peer_address(record, device)
+    address = peer_address(record)
     key = scanned_key(address, record["fingerprint"])
-    if not verified(name, address, key):
+    if not verified(address, key):
         raise Refused("pinned-node-not-ready")
 
-    host = named(pool("onehost", "HOST"), name)
+    host = named(pool("onehost", "HOST"), address)
     cluster = named(pool("onecluster", "CLUSTER"), args.only_node)
     if host is not None:
         if cluster is None or str(host["CLUSTER_ID"]) != str(cluster["ID"]):
@@ -273,9 +237,10 @@ def reconcile(args):
     def recheck():
         if approval(args.approved_record, args.only_node) != record:
             raise Refused("approved-record-changed")
-        fresh_device = live_device(args.device_token_file, record)
-        if fresh_device["nodeKey"] != device["nodeKey"] or peer_address(record, fresh_device) != (name, address):
+        if peer_address(record) != address:
             raise Refused("approved-device-identity-changed")
+        if not verified(address, key):
+            raise Refused("pinned-node-unreachable")
 
     if cluster is None:
         recheck()
@@ -287,12 +252,12 @@ def reconcile(args):
     if any(str(row.get("CLUSTER_ID")) == cluster_id for row in pool("onehost", "HOST")):
         raise Refused("dedicated-cluster-occupied")
     recheck()
-    pin_for_opennebula(name, key)
+    pin_for_opennebula(address, key)
     run(
-        ["onehost", "create", name, "-i", "lxc", "-v", "lxc", "--cluster", cluster_id],
+        ["onehost", "create", address, "-i", "lxc", "-v", "lxc", "--cluster", cluster_id],
         user="oneadmin",
     )
-    host = named(pool("onehost", "HOST"), name)
+    host = named(pool("onehost", "HOST"), address)
     if (
         host is None or str(host["CLUSTER_ID"]) != cluster_id
         or host.get("IM_MAD") != "lxc" or host.get("VM_MAD") != "lxc"
@@ -306,7 +271,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--only-node", required=True, help="exact generated node name")
     parser.add_argument("--approved-record", type=Path, required=True)
-    parser.add_argument("--device-token-file", type=Path, required=True)
     args = parser.parse_args()
     if not NODE.fullmatch(args.only_node):
         parser.error("--only-node requires an exact generated node name")
@@ -324,6 +288,6 @@ if __name__ == "__main__":
     except Refused as error:
         print(f"MyNebula enrollment refused: {error}", file=sys.stderr)
         sys.exit(1)
-    except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError):
+    except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError):
         print("MyNebula enrollment refused by a frontend check", file=sys.stderr)
         sys.exit(1)

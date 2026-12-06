@@ -9,7 +9,7 @@ The universal image defaults to booting an existing Ubuntu installation. Its ins
 - Git: public docs and generic scripts only. Never commit a password, private key, Tailscale auth key, full rendered ISO/config or backups that contain them.
 - Seed the private FAT volume after verifying the universal ISO. Store the reusable tagged auth key with preapproval disabled and the optional Wi-Fi passphrase there. Runtime mounts the volume read-only. Keep custody of the stick and revoke its reusable key if lost.
 - Firstboot reads the auth key from a root-only file in `/run` and removes that installed-system copy after the join attempt. The persistent Netplan configuration is mode 0600.
-- Tailnet device approval is independent of disk confirmation. The frontend reads the authoritative device authorization and pins the ED25519 host key from the physical console before its readiness SSH step. Keep its separate read-only API credential and operator approval records on the frontend.
+- Tailnet device approval is independent of disk confirmation. Enter the ED25519 fingerprint from the local console in a root-owned approval record. The frontend verifies the current peer and route, then uses a strict pinned SSH handshake to the approved tailnet address. Keep the operator approval records under root custody on the frontend.
 - Restrict SSH to keys. Keep emergency console access and a local recovery password.
 - Keep a known working management network and out-of-band path for NIC bridge, firewall, firmware and VFIO work.
 - Audit cloud-init logs for accidental credentials before collecting reports; avoid pasting unredacted outputs.
