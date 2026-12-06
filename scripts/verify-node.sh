@@ -44,6 +44,13 @@ fi
 check 'LXC package installed' bash -c '[[ "$(dpkg-query -W -f="\${Status}" opennebula-node-lxc)" == "install ok installed" ]]'
 check 'KVM node package absent' bash -c '[[ "$(dpkg-query -W -f="\${Status}" opennebula-node-kvm 2>/dev/null || true)" != "install ok installed" ]]'
 check 'LXC command available' lxc-start --version
+lxcfs_ready() {
+  systemctl is-enabled --quiet lxcfs.service &&
+    systemctl is-active --quiet lxcfs.service &&
+    findmnt -rn --mountpoint /var/lib/lxcfs -o FSTYPE | grep -qx 'fuse.lxcfs' &&
+    timeout 5 grep -q '^MemTotal:' /var/lib/lxcfs/proc/meminfo
+}
+check 'LXCFS enabled, active and readable' lxcfs_ready
 check 'cgroup v2' bash -c '[[ "$(stat -fc %T /sys/fs/cgroup)" == cgroup2fs ]]'
 check 'User namespace available' test -r /proc/self/ns/user
 check 'SSH active' systemctl is-active --quiet ssh
