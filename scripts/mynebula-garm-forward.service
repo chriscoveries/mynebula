@@ -1,0 +1,15 @@
+[Unit]
+Description=MyNebula: forward the CI guests' GARM address to the GARM host over the tailnet
+Documentation=https://github.com/chriscoveries/mynebula/blob/main/docs/garm-forward.md
+Wants=network-online.target
+After=network-online.target tailscaled.service
+ConditionPathExists=/etc/mynebula/garm-forward.env
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/mynebula-garm-forward apply
+ExecStop=/usr/local/sbin/mynebula-garm-forward remove
+
+[Install]
+WantedBy=multi-user.target
