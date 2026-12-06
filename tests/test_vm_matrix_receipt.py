@@ -384,6 +384,10 @@ class TestVmMatrixReceipt(unittest.TestCase):
         evidence["outcomes"]["pending-data-plane-unreachable"]["observed_at"] = (
             "2026-12-06T10:21:00Z"
         )
+        # Keep the end-state snapshots after the deliberately late probe so the
+        # validator reaches the chronology assertion this test is exercising.
+        for state in evidence["device_end_states"]:
+            state["observed_at"] = "2026-12-06T10:21:01Z"
         with self.assertRaisesRegex(matrix.InvalidEvidence, "pending, approval"):
             matrix.validate_receipt(evidence, *EXPECTED)
 
