@@ -223,6 +223,7 @@ def receipt():
     evidence["outcomes"]["ssh-hostkey-mismatch-guard"].update(
         observed_at="2026-12-06T10:08:30Z",
         attempted=True,
+        approval_record_present=True,
         same_approved_address=True,
         expected_host_key_label="key-a",
         observed_host_key_label="key-b",
@@ -427,6 +428,16 @@ class TestVmMatrixReceipt(unittest.TestCase):
         evidence["approval_record_created_at"] = "2026-12-06T10:10:01Z"
         with self.assertRaisesRegex(matrix.InvalidEvidence, "pending, approval"):
             matrix.validate_receipt(evidence, *EXPECTED)
+
+    def test_ssh_guard_cases_must_follow_approval_record_creation(self):
+        for case in ("ssh-policy-diff-guard", "ssh-hostkey-mismatch-guard"):
+            with self.subTest(case=case):
+                evidence = receipt()
+                evidence["outcomes"][case]["observed_at"] = "2026-12-06T10:04:59Z"
+                with self.assertRaisesRegex(
+                    matrix.InvalidEvidence, "case requiring approval"
+                ):
+                    matrix.validate_receipt(evidence, *EXPECTED)
 
     def test_deauthorization_is_bound_to_the_approved_device(self):
         evidence = receipt()

@@ -25,6 +25,21 @@ PLAN_CASES = (
     "blank-seed-refused-before-storage",
     "declined-disk-unchanged",
 )
+PRE_APPROVAL_CASES = (
+    "pending-data-plane-unreachable",
+    "pending-absent-approval-refused",
+    "peer-supplied-key-refused",
+    "wrong-fingerprint-refused",
+)
+APPROVAL_RECORD_CASES = (
+    "reboot-same-identity",
+    "reboot-lxcfs-readiness-recovered",
+    "ssh-policy-diff-guard",
+    "ssh-hostkey-mismatch-guard",
+    "approved-only-success",
+    "replay-refused",
+    "revoked-key-refused",
+)
 LABELS = ("device-a", "device-b")
 KEY_LABELS = ("key-a", "key-b")
 ENDPOINT_LABELS = ("endpoint-a", "endpoint-b")
@@ -608,6 +623,7 @@ def validate_receipt(
                 frontend=False,
                 extra=(
                     "attempted",
+                    "approval_record_present",
                     "same_approved_address",
                     "expected_host_key_label",
                     "observed_host_key_label",
@@ -624,6 +640,7 @@ def validate_receipt(
             if (
                 row["device_label"] != "device-a"
                 or row["attempted"] is not True
+                or row["approval_record_present"] is not True
                 or row["same_approved_address"] is not True
                 or row["expected_host_key_label"] != device_keys["device-a"]
                 or row["observed_host_key_label"] not in KEY_LABELS
@@ -934,6 +951,14 @@ def validate_receipt(
         raise InvalidEvidence("replay refusal must follow the approved host create")
     if approval_record_created_at > approved_at:
         raise InvalidEvidence("approval record postdates authorized host registration")
+    for name in PRE_APPROVAL_CASES:
+        if _timestamp(outcomes[name]["observed_at"]) >= approval_record_created_at:
+            raise InvalidEvidence("preapproval case follows approval-record creation")
+    for name in APPROVAL_RECORD_CASES:
+        if _timestamp(outcomes[name]["observed_at"]) < approval_record_created_at:
+            raise InvalidEvidence(
+                "case requiring approval precedes approval-record creation"
+            )
     for name, row in outcomes.items():
         observed_at = _timestamp(row["observed_at"])
         if observed_at < device_pending_at[row["device_label"]]:
