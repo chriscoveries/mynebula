@@ -14,12 +14,12 @@ permissions:
 
 jobs:
   lxc-package:
-    # Fresh container, no node package installation or maintainer scripts.
-    # This is a live repository availability check, not an ISO build input.
+    # Fresh disposable container; configure packages with service starts suppressed.
+    # Live package qualification, not an ISO build input.
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
-      - name: Verify signed native LXC package and download its dependency closure
+      - name: Verify signed native LXC package and configure its cached dependency closure
         shell: bash
         run: |
           docker run --rm --platform linux/amd64 \
@@ -67,6 +67,25 @@ jobs:
               done
               test "$found" -eq 1
               echo "Signed APT package acquisition passed; node packages were not installed."
+              # Configure the exact cached packages inside this disposable, non-privileged
+              # Docker invocation. No host mounts, devices or systemd service starts.
+              printf "%s\n" "#!/bin/sh" "exit 101" > /usr/sbin/policy-rc.d
+              chmod 0755 /usr/sbin/policy-rc.d
+              apt-get --no-download --no-remove install -y -q "${packages[@]}"
+              apt-get check
+              audit=$(dpkg --audit)
+              test -z "$audit" || { printf "%s\n" "$audit" >&2; exit 1; }
+              for pkg in opennebula-node-lxc opennebula-common opennebula-rubygems lxc; do
+                test "$(dpkg-query -W -f="\${Status}" "$pkg")" = "install ok installed"
+                dpkg-query -W "$pkg"
+              done
+              test "$(dpkg-query -W -f="\${Version}" opennebula-node-lxc)" = 7.4.1-1
+              test "$(dpkg-query -W -f="\${Status}" opennebula-node-kvm 2>/dev/null || true)" != "install ok installed"
+              getent passwd oneadmin
+              getent group oneadmin
+              test -d /var/lib/one
+              lxc-start --version
+              echo "Native LXC package configuration passed (service and guest runtime untested)."
             '
 
   build:
