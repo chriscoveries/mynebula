@@ -85,6 +85,25 @@ if [[ ! -e "$STATE/one-node-done" ]]; then
   fi
   touch "$STATE/one-node-done"
 fi
+# LXCFS can be enabled but inactive after the node package is configured.
+# Retry activation on every firstboot attempt, even after one-node-done.
+ensure_lxcfs() {
+  systemctl enable --now lxcfs.service || return 1
+  local attempt
+  for attempt in {1..15}; do
+    if systemctl is-active --quiet lxcfs.service &&
+       findmnt -rn --mountpoint /var/lib/lxcfs -o FSTYPE | grep -qx 'fuse.lxcfs' &&
+       timeout 5 grep -q '^MemTotal:' /var/lib/lxcfs/proc/meminfo; then
+      return 0
+    fi
+    sleep 1
+  done
+  systemctl status lxcfs.service --no-pager --full || true
+  return 1
+}
+if "$private"; then
+  ensure_lxcfs
+fi
 if [[ -s "$CONF/frontend-oneadmin.pub" ]]; then
   install -d -o oneadmin -g oneadmin -m 0700 /var/lib/one/.ssh
   touch /var/lib/one/.ssh/authorized_keys

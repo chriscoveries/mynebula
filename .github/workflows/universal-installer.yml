@@ -6,14 +6,475 @@ on:
   pull_request:
     # pull_request filters match the base branch; include the safety stack
     # so its exact-head ISO can be qualified without retargeting or merging.
-    branches: [feat/ventoy-26.04-node, sol/usb-confirm-disk, p0/preflight-stop-console, p0/verify-installer-handoff, p0/confirm-strict-seed]
+    branches: [feat/ventoy-26.04-node, sol/usb-confirm-disk, p0/preflight-stop-console, p0/verify-installer-handoff, p0/confirm-strict-seed, p0/7551-native-lxc]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  lxc-package:
+    # The LXC postinst loads kernel modules; a Docker rootfs cannot prove this.
+    # Live package qualification on a disposable guest, not an ISO build input.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Verify signed Ubuntu cloud image and qualify native LXC packages in a VM
+        shell: bash
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -q
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf cloud-image-utils ubuntu-keyring
+          dpkg-query -W qemu-system-x86 qemu-utils ovmf cloud-image-utils ubuntu-keyring
+          work=$(mktemp -d "$RUNNER_TEMP/lxc-package.XXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          release=https://cloud-images.ubuntu.com/resolute/20261129
+          image=resolute-server-cloudimg-amd64.img
+          for name in SHA256SUMS SHA256SUMS.gpg "$image"; do
+            curl --fail --location --retry 3 --retry-all-errors --max-time 600 -o "$name" "$release/$name"
+          done
+          gpgv --keyring /usr/share/keyrings/ubuntu-cloudimage-keyring.gpg SHA256SUMS.gpg SHA256SUMS
+          awk -v name="$image" '$2 == "*" name || $2 == name {print; n++} END {if (n != 1) exit 1}' SHA256SUMS | sha256sum --check --strict
+          sha256sum "$image"
+          qemu-img resize -f qcow2 "$image" 12G
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
+          printf 'instance-id: mynebula-lxc-package\nlocal-hostname: mynebula-proof\n' > meta-data
+          cat > user-data <<'GUEST'
+          #!/bin/bash
+          set -Eeuo pipefail
+          exec >/dev/ttyS0 2>&1
+          # Diagnostic only: never trace expanded commands or credentials.
+          stage=packages
+          trap 'printf "LXC proof failed: stage=%s line=%s rc=%s\n" "$stage" "$LINENO" "$?" >&2' ERR
+          trap 'rc=$?; if (( rc != 0 )); then printf "\nMYNEBULA_LXC_PACKAGE_FAIL=%s\n" "$rc"; fi; sync; systemctl poweroff --no-block' EXIT
+          # Keep dpkg's format fields literal: Bash must not expand them.
+          check_package_state() {
+            local required="$1" version="$2" forbidden="$3" pkg status
+            shift 3
+            for pkg in "$required" "$@"; do
+              status=$(dpkg-query -W -f='${Status}' "$pkg") || return 1
+              [[ "$status" == 'install ok installed' ]] || return 1
+              dpkg-query -W "$pkg" || return 1
+            done
+            [[ "$(dpkg-query -W -f='${Version}' "$required")" == "$version" ]] || return 1
+            [[ "$(dpkg-query -W -f='${Status}' "$forbidden" 2>/dev/null || true)" != 'install ok installed' ]]
+          }
+          . /etc/os-release
+          test "$VERSION_ID" = 26.04
+          uname -r
+          export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+          apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update -q
+          apt-get -o Acquire::Retries=3 install -y -q --no-install-recommends ca-certificates curl gpg
+          install -d -m 0755 /etc/apt/keyrings
+          curl --fail --location --retry 3 --max-time 60 https://downloads.opennebula.io/repo/repo2.key |
+            gpg --batch --dearmor -o /etc/apt/keyrings/opennebula.gpg
+          chmod 0644 /etc/apt/keyrings/opennebula.gpg
+          echo "deb [signed-by=/etc/apt/keyrings/opennebula.gpg,0B2D385C7C9304B11A0367B905A05927906DC27C] https://downloads.opennebula.io/repo/7.4.1/Ubuntu/26.04 stable opennebula" > /etc/apt/sources.list.d/opennebula.list
+          apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update -q
+          packages=(opennebula-node-lxc=7.4.1-1 unattended-upgrades needrestart)
+          apt-cache policy opennebula-node-lxc opennebula-common opennebula-rubygems lxc
+          dpkg-query -W > /tmp/before.tsv
+          apt-get --simulate --no-remove install "${packages[@]}" | tee /tmp/plan
+          if grep -Eq "^Inst opennebula-node-kvm([ :]|$)" /tmp/plan; then
+            echo "Unexpected KVM node package in native LXC plan" >&2
+            exit 1
+          fi
+          # Inspect the signed cached archive closure before configuring it.
+          apt-get -o Acquire::Retries=3 --download-only --no-remove install -y -q "${packages[@]}"
+          dpkg-query -W > /tmp/after.tsv
+          cmp /tmp/before.tsv /tmp/after.tsv
+          found=0
+          for archive in /var/cache/apt/archives/*.deb; do
+            pkg=$(dpkg-deb -f "$archive" Package)
+            case "$pkg" in
+              opennebula-node-kvm) exit 1 ;;
+              opennebula-node-lxc)
+                test "$(dpkg-deb -f "$archive" Version)" = 7.4.1-1
+                arch=$(dpkg-deb -f "$archive" Architecture)
+                [[ "$arch" == amd64 || "$arch" == all ]]
+                dpkg-deb -f "$archive" Package Version Architecture Depends Conflicts
+                sha256sum "$archive"
+                found=$((found + 1))
+                ;;
+              opennebula-common|opennebula-rubygems|lxc)
+                dpkg-deb -f "$archive" Package Version Architecture
+                ;;
+            esac
+          done
+          test "$found" -eq 1
+          echo "Signed APT package acquisition passed; node packages were not installed."
+          # Execute the real package maintainer scripts against the guest kernel.
+          command -v modprobe
+          apt-get --no-download --no-remove install -y -q "${packages[@]}"
+          apt-get check
+          audit=$(dpkg --audit)
+          test -z "$audit" || { printf "%s\n" "$audit" >&2; exit 1; }
+          check_package_state opennebula-node-lxc 7.4.1-1 opennebula-node-kvm opennebula-common opennebula-rubygems lxc
+          getent passwd oneadmin
+          getent group oneadmin
+          test -d /var/lib/one
+          lxc-start --version
+          test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs
+          # Package installation may enable the unit without starting it.
+          # Prove the packaged service, not a manually launched FUSE daemon.
+          systemctl show lxcfs.service -p LoadState -p UnitFileState -p ActiveState -p SubState
+          if ! systemctl is-enabled lxcfs.service ||
+             ! systemctl start lxcfs.service ||
+             ! systemctl is-active lxcfs.service; then
+            systemctl status lxcfs.service --no-pager --full || true
+            journalctl -u lxcfs.service -b --no-pager -n 80 || true
+            exit 1
+          fi
+          # A Type=simple service can be active before the FUSE mount is ready.
+          ready=false
+          for attempt in {1..15}; do
+            if findmnt -rn --mountpoint /var/lib/lxcfs -o FSTYPE | grep -qx 'fuse.lxcfs' &&
+               timeout 5 grep -q '^MemTotal:' /var/lib/lxcfs/proc/meminfo; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if ! "$ready"; then
+            systemctl status lxcfs.service --no-pager --full || true
+            journalctl -u lxcfs.service -b --no-pager -n 80 || true
+            exit 1
+          fi
+          findmnt -rn --mountpoint /var/lib/lxcfs -o TARGET,FSTYPE
+          systemctl --failed --no-pager
+          # CI-only rootfs from signed Ubuntu APT, no extra image service.
+          proof=$(mktemp -d /var/lib/mynebula-lxc-proof.XXXXXX)
+          # mktemp creates 0700; the mapped root must traverse these ancestors.
+          # Keep traversal separate from directory listing and package access.
+          chmod 0711 "$proof"
+          install -d -m 0711 "$proof/containers" "$proof/containers/proof"
+          install -d -m 0700 -o _apt -g root "$proof/pkg"
+          mkdir -p "$proof/containers/proof/rootfs"/{bin,sbin,dev,proc,sys,tmp}
+          rootfs="$proof/containers/proof/rootfs"
+          # Preserve APT's download sandbox, rather than falling back to root.
+          setpriv --reuid=_apt --regid="$(id -g _apt)" --clear-groups \
+            sh -ec 'test -w "$1/pkg"; test -x "$1/pkg"' sh "$proof"
+          (
+            cd "$proof/pkg"
+            apt-get download busybox-static
+            dpkg-deb -f busybox-static_*.deb Package Version Architecture
+            dpkg-deb -x busybox-static_*.deb extracted
+            sha256sum busybox-static_*.deb
+            binary=$(find extracted -type f -name busybox)
+            test -f "$binary"
+            install -m 0755 "$binary" "$rootfs/bin/busybox"
+          )
+          stage=busybox-applets
+          applets=$("$rootfs/bin/busybox" --list)
+          for applet in httpd wget; do
+            if ! grep -Fx "$applet" <<< "$applets"; then
+              echo "Required BusyBox applet missing: $applet" >&2
+              exit 1
+            fi
+          done
+          stage=single-container
+          ln -s busybox "$rootfs/bin/sh"
+          cat > "$rootfs/sbin/init" <<'INIT'
+          #!/bin/sh
+          trap 'exit 0' TERM
+          while :; do /bin/busybox sleep 1; done
+          INIT
+          chmod 0755 "$rootfs/sbin/init"
+          chmod 1777 "$rootfs/tmp"
+          # OpenNebula 7.4 documents this unprivileged mapping.
+          # Only in this disposable VM, no bridge or host bind mounts.
+          chown -R 600100001:600100001 "$rootfs"
+          cat > "$proof/containers/proof/config" <<CONFIG
+          lxc.include = /usr/share/lxc/config/common.conf
+          lxc.include = /usr/share/lxc/config/userns.conf
+          lxc.rootfs.path = dir:$rootfs
+          lxc.uts.name = mynebula-lxc-proof
+          lxc.net.0.type = empty
+          lxc.idmap = u 0 600100001 65536
+          lxc.idmap = g 0 600100001 65536
+          lxc.apparmor.profile = generated
+          lxc.signal.halt = SIGTERM
+          lxc.cgroup2.memory.max = 134217728
+          lxc.cgroup2.cpu.max = 50000 100000
+          CONFIG
+          chmod 0600 "$proof/containers/proof/config"
+          # Exercise real DAC under the mapped UID/GID before starting LXC.
+          # The fixture is traversable, but archives and config stay private.
+          setpriv --reuid=600100001 --regid=600100001 --clear-groups \
+            sh -ec 'test -x "$1/bin/busybox"; test ! -r "$2"; test ! -x "$2/pkg"; test ! -r "$2/containers/proof/config"' \
+            sh "$rootfs" "$proof"
+          start_proof() {
+            if ! timeout 60 lxc-start -P "$proof/containers" -n proof -d -l DEBUG -o "$proof/start.log"; then
+              tail -n 120 "$proof/start.log" || true
+              return 1
+            fi
+            timeout 30 lxc-wait -P "$proof/containers" -n proof -s RUNNING -t 25
+          }
+          attach_proof() {
+            timeout 15 lxc-attach -P "$proof/containers" -n proof --clear-env -- /bin/busybox "$@"
+          }
+          verify_proof() {
+            local pid
+            pid=$(lxc-info -P "$proof/containers" -n proof -pH)
+            [[ "$pid" =~ ^[1-9][0-9]*$ ]]
+            awk '$1 == 0 && $2 == 600100001 && $3 == 65536 {ok=1} END {exit !ok}' "/proc/$pid/uid_map"
+            awk '$1 == 0 && $2 == 600100001 && $3 == 65536 {ok=1} END {exit !ok}' "/proc/$pid/gid_map"
+            test "$(attach_proof id -u)" = 0
+            test "$(attach_proof id -g)" = 0
+            test "$(lxc-cgroup -P "$proof/containers" -n proof memory.max)" = 134217728
+            test "$(lxc-cgroup -P "$proof/containers" -n proof cpu.max)" = '50000 100000'
+            test "$(readlink "/proc/$pid/ns/net")" != "$(readlink /proc/self/ns/net)"
+            cat "/proc/$pid/uid_map" "/proc/$pid/gid_map"
+            cat "/proc/$pid/attr/current"
+            grep -q '(enforce)' "/proc/$pid/attr/current"
+          }
+          stop_proof() {
+            timeout 30 lxc-stop -P "$proof/containers" -n proof -t 15
+            timeout 20 lxc-wait -P "$proof/containers" -n proof -s STOPPED -t 15
+          }
+          start_proof
+          verify_proof
+          attach_proof sh -c 'printf "%s\n" persisted > /tmp/proof'
+          test "$(stat -c %u "$rootfs/tmp/proof")" = 600100001
+          stop_proof
+          start_proof
+          verify_proof
+          test "$(attach_proof cat /tmp/proof)" = persisted
+          stop_proof
+          # Native veth/bridge proof in the disposable VM only. Keep the
+          # original empty-network config for the already qualified reboot path.
+          # No physical NIC, default route, NAT or production network policy.
+          stage=bridge-setup
+          echo "Creating disposable bridge"
+          ip link add mnproof0 type bridge
+          ip addr add 192.0.2.1/29 dev mnproof0
+          ip link set mnproof0 up
+          cp "$proof/containers/proof/config" "$proof/original.config"
+          peer="$proof/containers/peer"
+          install -d -m 0711 "$peer"
+          cp -a "$rootfs" "$peer/"
+          sed -e "s|^lxc.rootfs.path = .*|lxc.rootfs.path = dir:$peer/rootfs|" \
+              -e 's/^lxc.uts.name = .*/lxc.uts.name = mynebula-lxc-peer/' \
+              "$proof/original.config" > "$peer/config"
+          chmod 0600 "$peer/config"
+          configure_bridge() {
+            local config="$1" address="$2"
+            sed -i 's/^lxc.net.0.type = empty$/lxc.net.0.type = veth/' "$config"
+            cat >> "$config" <<NET
+          lxc.net.0.flags = up
+          lxc.net.0.link = mnproof0
+          lxc.net.0.name = eth0
+          lxc.net.0.ipv4.address = $address/29
+          NET
+          }
+          configure_bridge "$proof/containers/proof/config" 192.0.2.2
+          configure_bridge "$peer/config" 192.0.2.3
+          # OpenNebula 7.4 uses a shared mapping range. Keep it here to prove
+          # independent namespaces/rootfs rather than inventing a new UID policy.
+          stage=bridge-primary
+          echo "Starting primary bridge guest"
+          start_proof
+          verify_proof
+          stage=bridge-peer
+          echo "Starting peer bridge guest"
+          if ! timeout 60 lxc-start -P "$proof/containers" -n peer -d -l DEBUG -o "$proof/peer.log"; then
+            tail -n 120 "$proof/peer.log" || true
+            exit 1
+          fi
+          timeout 30 lxc-wait -P "$proof/containers" -n peer -s RUNNING -t 25
+          attach_peer() {
+            timeout 15 lxc-attach -P "$proof/containers" -n peer --clear-env -- /bin/busybox "$@"
+          }
+          pid_a=$(lxc-info -P "$proof/containers" -n proof -pH)
+          pid_b=$(lxc-info -P "$proof/containers" -n peer -pH)
+          [[ "$pid_a" =~ ^[1-9][0-9]*$ && "$pid_b" =~ ^[1-9][0-9]*$ ]]
+          stage=namespace-separation
+          for ns in mnt pid net ipc user; do
+            ns_a=$(readlink "/proc/$pid_a/ns/$ns")
+            ns_b=$(readlink "/proc/$pid_b/ns/$ns")
+            printf '%s: primary=%s peer=%s\n' "$ns" "$ns_a" "$ns_b"
+            test -n "$ns_a"
+            test -n "$ns_b"
+            test "$ns_a" != "$ns_b"
+          done
+          stage=peer-idmap
+          awk '$1 == 0 && $2 == 600100001 && $3 == 65536 {ok=1} END {exit !ok}' "/proc/$pid_b/uid_map"
+          awk '$1 == 0 && $2 == 600100001 && $3 == 65536 {ok=1} END {exit !ok}' "/proc/$pid_b/gid_map"
+          grep -q '(enforce)' "/proc/$pid_b/attr/current"
+          test "$(attach_peer id -u)" = 0
+          stage=rootfs-separation
+          attach_peer sh -c 'printf "%s\\n" peer-only > /tmp/proof'
+          test "$(attach_proof cat /tmp/proof)" = persisted
+          test "$(attach_peer cat /tmp/proof)" = peer-only
+          # Actual guest processes, not host processes moved into a netns.
+          stage=http-start
+          attach_proof httpd -p 192.0.2.2:8080 -h /tmp
+          attach_peer httpd -p 192.0.2.3:8080 -h /tmp
+          stage=host-to-guests
+          ip -brief addr show mnproof0
+          ip -o link show master mnproof0
+          # Bound startup retries. A real output file lets curl discard a
+          # partial response before retrying, unlike piping directly to stdout.
+          host_get() {
+            curl --noproxy '*' --fail --silent --show-error --max-time 5 \
+              --retry 4 --retry-connrefused --retry-delay 1 --retry-max-time 15 \
+              --output "$proof/http-body" "$1" || return
+            cat "$proof/http-body"
+          }
+          body=$(host_get http://192.0.2.2:8080/proof)
+          test "$body" = persisted
+          body=$(host_get http://192.0.2.3:8080/proof)
+          test "$body" = peer-only
+          stage=guest-to-guest
+          body=$(attach_proof wget -O - http://192.0.2.3:8080/proof)
+          test "$body" = peer-only
+          body=$(attach_peer wget -O - http://192.0.2.2:8080/proof)
+          test "$body" = persisted
+          stage=bridge-cleanup
+          timeout 30 lxc-stop -P "$proof/containers" -n peer -t 15
+          timeout 20 lxc-wait -P "$proof/containers" -n peer -s STOPPED -t 15
+          stop_proof
+          test -z "$(ip -o link show master mnproof0)"
+          ip link del mnproof0
+          mv "$proof/original.config" "$proof/containers/proof/config"
+          printf '\nMYNEBULA_LXC_BRIDGE_PASS\n'
+          stage=arm-reboot
+          # Arm a CI-only boot verifier without starting it on this boot.
+          # Reserve the second UART for evidence; ttyS0 is the login console.
+          test -c /dev/ttyS1
+          cat /proc/sys/kernel/random/boot_id > "$proof/first-boot-id"
+          {
+            printf '#!/bin/bash\nset -euo pipefail\n'
+            printf 'proof=%q\nrootfs=%q\n' "$proof" "$rootfs"
+            declare -f check_package_state start_proof attach_proof verify_proof stop_proof
+            cat <<'REBOOT'
+          trap 'rc=$?; if (( rc != 0 )); then printf "\nMYNEBULA_LXC_REBOOT_FAIL=%s\n" "$rc" || true; fi; sync; systemctl poweroff --no-block' EXIT
+          echo 'Checking second-boot identity and package state'
+          first_boot=$(cat "$proof/first-boot-id")
+          current_boot=$(cat /proc/sys/kernel/random/boot_id)
+          [[ "$first_boot" =~ ^[0-9a-f-]{36}$ && "$current_boot" =~ ^[0-9a-f-]{36}$ ]]
+          test "$first_boot" != "$current_boot"
+          check_package_state opennebula-node-lxc 7.4.1-1 opennebula-node-kvm opennebula-common opennebula-rubygems lxc
+          test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs
+          # No start or Wants= here: prove normal enabled service activation.
+          echo 'Checking automatic LXCFS activation'
+          systemctl is-enabled lxcfs.service
+          ready=false
+          for attempt in {1..30}; do
+            if systemctl is-active --quiet lxcfs.service &&
+               findmnt -rn --mountpoint /var/lib/lxcfs -o FSTYPE | grep -qx 'fuse.lxcfs' &&
+               timeout 5 grep -q '^MemTotal:' /var/lib/lxcfs/proc/meminfo; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if ! "$ready"; then
+            systemctl status lxcfs.service --no-pager --full || true
+            journalctl -u lxcfs.service -b --no-pager -n 80 || true
+            exit 1
+          fi
+          echo 'Checking persisted unprivileged container'
+          start_proof
+          verify_proof
+          test "$(attach_proof cat /tmp/proof)" = persisted
+          stop_proof
+          printf '\nMYNEBULA_LXC_REBOOT_PASS\n'
+          REBOOT
+          } > /usr/local/sbin/mynebula-ci-reboot-proof
+          chmod 0700 /usr/local/sbin/mynebula-ci-reboot-proof
+          bash -n /usr/local/sbin/mynebula-ci-reboot-proof
+          cat > /etc/systemd/system/mynebula-ci-reboot-proof.service <<'UNIT'
+          [Unit]
+          Description=Disposable MyNebula LXC second-boot verification
+          After=lxcfs.service
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/local/sbin/mynebula-ci-reboot-proof
+          StandardInput=null
+          StandardOutput=tty
+          StandardError=inherit
+          TTYPath=/dev/ttyS1
+          TTYReset=no
+          TTYVHangup=no
+          TimeoutStartSec=240
+          [Install]
+          WantedBy=multi-user.target
+          UNIT
+          systemd-analyze verify /etc/systemd/system/mynebula-ci-reboot-proof.service
+          systemctl daemon-reload
+          systemctl enable mynebula-ci-reboot-proof.service
+          systemctl is-enabled mynebula-ci-reboot-proof.service
+          printf '\nMYNEBULA_LXC_NATIVE_GUEST_PASS\n'
+          printf '\nMYNEBULA_LXC_PACKAGE_PASS\n'
+          GUEST
+          bash -n user-data
+          # Check the exact ERR trap before spending time on a VM. Preserve
+          # failure status and ensure nested functions report the stage.
+          sed -n '/^trap .*LXC proof failed: stage=/p' user-data > diagnostic-check.sh
+          test "$(wc -l < diagnostic-check.sh)" -eq 1
+          rc=0
+          bash -Eeuo pipefail -c '
+            stage=regression
+            source ./diagnostic-check.sh
+            fail() { false; }
+            fail
+          ' > diagnostic.log 2>&1 || rc=$?
+          test "$rc" -eq 1
+          grep -Eq '^LXC proof failed: stage=regression line=[0-9]+ rc=1$' diagnostic.log
+          # Execute the exact guest predicate on the runner's real dpkg database
+          # before the costly VM boot; this catches nounset/format regressions.
+          sed -n '/^check_package_state() {$/,/^}$/p' user-data > package-check.sh
+          bash -euo pipefail -c '
+            source ./package-check.sh
+            version=$(dpkg-query -W -f="\${Version}" bash)
+            absent=mynebula-absent-package-proof
+            if dpkg-query -W "$absent" 2>/dev/null; then exit 1; fi
+            check_package_state bash "$version" "$absent" dpkg
+            if check_package_state bash "wrong-$version" "$absent" dpkg; then exit 1; fi
+            if check_package_state bash "$version" dpkg; then exit 1; fi
+            if check_package_state bash "$version" "$absent" "$absent"; then exit 1; fi
+          '
+          cloud-localds seed.img user-data meta-data
+          accel=(-accel tcg -cpu max)
+          if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+            accel=(-accel kvm -cpu host)
+          fi
+          # No shared folders, host devices, SSH forwarding or frontend credentials.
+          boot_vm() {
+            timeout --kill-after=30s "$1" qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 2 -m 4096 \
+              -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+              -drive if=pflash,format=raw,file=vars.fd \
+              -drive if=virtio,format=qcow2,file="$image" \
+              -drive if=virtio,format=raw,readonly=on,file=seed.img \
+              -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+              -display none -monitor none -serial stdio -serial "file:$2.proof" -no-reboot 2>&1 | tee "$2"
+          }
+          boot_vm 35m serial.log
+          tr -d '\r' < serial.log > serial-clean.log
+          test "$(grep -Fxc MYNEBULA_LXC_PACKAGE_PASS serial-clean.log)" -eq 1
+          test "$(grep -Fxc MYNEBULA_LXC_NATIVE_GUEST_PASS serial-clean.log)" -eq 1
+          test "$(grep -Fxc MYNEBULA_LXC_BRIDGE_PASS serial-clean.log)" -eq 1
+          if grep -q '^MYNEBULA_LXC_PACKAGE_FAIL=' serial-clean.log; then
+            exit 1
+          fi
+          # Cold boot the same writable guest disk after the first poweroff.
+          # Retain the same NoCloud identity; do not reset cloud-init state.
+          rc=0
+          boot_vm 8m reboot.log || rc=$?
+          # Preserve evidence even when the guest hangs or exits unsuccessfully.
+          cat reboot.log.proof
+          test "$rc" -eq 0
+          tr -d '\r' < reboot.log > reboot-clean.log
+          tr -d '\r' < reboot.log.proof > reboot-proof-clean.log
+          test "$(grep -Fxc MYNEBULA_LXC_REBOOT_PASS reboot-proof-clean.log)" -eq 1
+          if grep -Eq '^MYNEBULA_LXC_(REBOOT_FAIL=|PACKAGE_FAIL=|PACKAGE_PASS$|NATIVE_GUEST_PASS$|BRIDGE_PASS$)' reboot-clean.log reboot-proof-clean.log; then
+            exit 1
+          fi
+          echo 'Native LXC package, LXCFS, unprivileged static-rootfs lifecycle, UID/GID map, AppArmor, private network namespace, isolated rootfs and namespaces between two guests, TCP over a disposable bridge, cgroup settings and persistence across a fresh host boot passed; OpenNebula frontend guest lifecycle remains untested.' >> "$GITHUB_STEP_SUMMARY"
+
   build:
+    needs: lxc-package
     runs-on: ubuntu-24.04
     # Snapshot service can be slow; bound the cold build including two ISO passes.
     timeout-minutes: 65

@@ -4,6 +4,8 @@ The direct-write amd64 image defaults to **Boot existing disk** after 10 seconds
 
 ## OpenNebula package pin
 
+The signed-package QEMU gate at [2004f3f](https://github.com/chriscoveries/mynebula/actions/runs/47636746240) passed Ubuntu 26.04 package configuration, cgroup v2 and explicit activation of `lxcfs.service`, including the `fuse.lxcfs` mount and virtual meminfo readback. Firstboot now enables and starts that unit, retries readiness before enrollment even on resumed installation, and the node verifier independently checks the enabled, active and readable filesystem. This is a local prerequisite, not a proof of an OpenNebula-managed container or post-reboot recovery.
+
 The candidate targets `opennebula-node-lxc=7.4.1-1` on the existing Ubuntu 26.04 Community repository. Require signed APT metadata, package availability and dependency resolution on a fresh disposable install before physical deployment. Existing KVM proof does not establish LXC package installation. Firstboot uses the versioned repository and selects its signing fingerprint `0B2D385C7C9304B11A0367B905A05927906DC27C`. [Ubuntu 26.04 package repository](https://downloads.opennebula.io/repo/7.4.1/Ubuntu/26.04/dists/stable/)
 
 OpenNebula 7.4.2 is an Enterprise maintenance release. It requires a coordinated front-end and node upgrade, including `onecfg upgrade` on the front end. OpenNebula's platform notes also require the same OS version within a zone. A disposable guest proving local LXC installation does not qualify a mixed-OS cluster. [7.4.2 release notes](https://docs.opennebula.io/7.4/software/release_information/release_notes/resolved_issues_742/) · [Platform notes](https://docs.opennebula.io/7.4/software/release_information/release_notes/platform_notes/)
