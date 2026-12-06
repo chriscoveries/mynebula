@@ -139,6 +139,83 @@ jobs:
           fi
           findmnt -rn --mountpoint /var/lib/lxcfs -o TARGET,FSTYPE
           systemctl --failed --no-pager
+          # CI-only rootfs from signed Ubuntu APT, no extra image service.
+          proof=$(mktemp -d /var/lib/mynebula-lxc-proof.XXXXXX)
+          mkdir -p "$proof/pkg" "$proof/containers/proof/rootfs"/{bin,sbin,dev,proc,sys,tmp}
+          rootfs="$proof/containers/proof/rootfs"
+          (
+            cd "$proof/pkg"
+            apt-get download busybox-static
+            dpkg-deb -f busybox-static_*.deb Package Version Architecture
+            dpkg-deb -x busybox-static_*.deb extracted
+            sha256sum busybox-static_*.deb
+            binary=$(find extracted -type f -name busybox)
+            test -f "$binary"
+            install -m 0755 "$binary" "$rootfs/bin/busybox"
+          )
+          ln -s busybox "$rootfs/bin/sh"
+          cat > "$rootfs/sbin/init" <<'INIT'
+          #!/bin/sh
+          trap 'exit 0' TERM
+          while :; do /bin/busybox sleep 1; done
+          INIT
+          chmod 0755 "$rootfs/sbin/init"
+          chmod 1777 "$rootfs/tmp"
+          # OpenNebula 7.4 documents this unprivileged mapping.
+          # Only in this disposable VM, no bridge or host bind mounts.
+          chown -R 600100001:600100001 "$rootfs"
+          cat > "$proof/containers/proof/config" <<CONFIG
+          lxc.include = /usr/share/lxc/config/common.conf
+          lxc.include = /usr/share/lxc/config/userns.conf
+          lxc.rootfs.path = dir:$rootfs
+          lxc.uts.name = mynebula-lxc-proof
+          lxc.net.0.type = empty
+          lxc.idmap = u 0 600100001 65536
+          lxc.idmap = g 0 600100001 65536
+          lxc.apparmor.profile = generated
+          lxc.signal.halt = SIGTERM
+          lxc.cgroup2.memory.max = 134217728
+          lxc.cgroup2.cpu.max = 50000 100000
+          CONFIG
+          start_proof() {
+            if ! timeout 60 lxc-start -P "$proof/containers" -n proof -d -l DEBUG -o "$proof/start.log"; then
+              tail -n 120 "$proof/start.log" || true
+              return 1
+            fi
+            timeout 30 lxc-wait -P "$proof/containers" -n proof -s RUNNING -t 25
+          }
+          attach_proof() {
+            timeout 15 lxc-attach -P "$proof/containers" -n proof --clear-env -- /bin/busybox "$@"
+          }
+          verify_proof() {
+            local pid
+            pid=$(lxc-info -P "$proof/containers" -n proof -pH)
+            [[ "$pid" =~ ^[1-9][0-9]*$ ]]
+            awk '$1 == 0 && $2 == 600100001 && $3 == 65536 {ok=1} END {exit !ok}' "/proc/$pid/uid_map"
+            awk '$1 == 0 && $2 == 600100001 && $3 == 65536 {ok=1} END {exit !ok}' "/proc/$pid/gid_map"
+            test "$(attach_proof id -u)" = 0
+            test "$(attach_proof id -g)" = 0
+            test "$(lxc-cgroup -P "$proof/containers" -n proof memory.max)" = 134217728
+            test "$(lxc-cgroup -P "$proof/containers" -n proof cpu.max)" = '50000 100000'
+            test "$(readlink "/proc/$pid/ns/net")" != "$(readlink /proc/self/ns/net)"
+            cat "/proc/$pid/uid_map" "/proc/$pid/gid_map"
+            cat "/proc/$pid/attr/current"
+            grep -q '(enforce)' "/proc/$pid/attr/current"
+          }
+          stop_proof() {
+            timeout 30 lxc-stop -P "$proof/containers" -n proof -t 15
+            timeout 20 lxc-wait -P "$proof/containers" -n proof -s STOPPED -t 15
+          }
+          start_proof
+          verify_proof
+          attach_proof sh -c 'printf "%s\n" persisted > /tmp/proof'
+          test "$(stat -c %u "$rootfs/tmp/proof")" = 600100001
+          stop_proof
+          start_proof
+          verify_proof
+          test "$(attach_proof cat /tmp/proof)" = persisted
+          stop_proof
+          printf '\nMYNEBULA_LXC_NATIVE_GUEST_PASS\n'
           printf '\nMYNEBULA_LXC_PACKAGE_PASS\n'
           GUEST
           bash -n user-data
@@ -170,10 +247,11 @@ jobs:
             -display none -monitor none -serial stdio -no-reboot 2>&1 | tee serial.log
           tr -d '\r' < serial.log > serial-clean.log
           test "$(grep -Fxc MYNEBULA_LXC_PACKAGE_PASS serial-clean.log)" -eq 1
+          test "$(grep -Fxc MYNEBULA_LXC_NATIVE_GUEST_PASS serial-clean.log)" -eq 1
           if grep -q '^MYNEBULA_LXC_PACKAGE_FAIL=' serial-clean.log; then
             exit 1
           fi
-          echo 'Native LXC package, enabled/active lxcfs and readable FUSE mount qualification passed; guest lifecycle remains untested.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Native LXC package, LXCFS and local unprivileged static-rootfs start/stop/restart, UID/GID map, AppArmor, private network namespace and cgroup settings passed; OpenNebula frontend guest lifecycle remains untested.' >> "$GITHUB_STEP_SUMMARY"
 
   build:
     needs: lxc-package
