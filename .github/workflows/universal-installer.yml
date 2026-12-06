@@ -108,15 +108,7 @@ jobs:
           for mode in bios uefi uefi-secure; do
             receipt="$RUNNER_TEMP/discovery-host-keys-$mode.txt"
             test "$(wc -l < "$receipt")" = 3
-            test "$(grep -Ec '^SHA256:[A-Za-z0-9+/]{43}
-        if: failure() && github.event_name == 'pull_request'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: discovery-VM-failure-screen
-          path: ${{ runner.temp }}/discovery-screen.ppm
-          if-no-files-found: ignore
-          retention-days: 3
- "$receipt")" = 3
+            test "$(grep -Ec '^SHA256:[A-Za-z0-9+/]{43}$' "$receipt")" = 3
           done
           test "$(cat "$RUNNER_TEMP"/discovery-host-keys-{bios,uefi,uefi-secure}.txt | sort -u | wc -l)" = 9
           echo 'Nine distinct SSH host-key fingerprints across three independent discovery boots PASS' >> "$GITHUB_STEP_SUMMARY"
