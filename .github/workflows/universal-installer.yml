@@ -6,14 +6,71 @@ on:
   pull_request:
     # pull_request filters match the base branch; include the safety stack
     # so its exact-head ISO can be qualified without retargeting or merging.
-    branches: [feat/ventoy-26.04-node, sol/usb-confirm-disk, p0/preflight-stop-console, p0/verify-installer-handoff, p0/confirm-strict-seed]
+    branches: [feat/ventoy-26.04-node, sol/usb-confirm-disk, p0/preflight-stop-console, p0/verify-installer-handoff, p0/confirm-strict-seed, p0/7551-native-lxc]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  lxc-package:
+    # Fresh container, no node package installation or maintainer scripts.
+    # This is a live repository availability check, not an ISO build input.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Verify signed native LXC package and download its dependency closure
+        shell: bash
+        run: |
+          docker run --rm --platform linux/amd64 \
+            ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd \
+            bash -euo pipefail -c '
+              export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+              apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update -q
+              apt-get -o Acquire::Retries=3 install -y -q --no-install-recommends ca-certificates curl gpg
+              install -d -m 0755 /etc/apt/keyrings
+              curl --fail --location --retry 3 --max-time 60 https://downloads.opennebula.io/repo/repo2.key |
+                gpg --batch --dearmor -o /etc/apt/keyrings/opennebula.gpg
+              chmod 0644 /etc/apt/keyrings/opennebula.gpg
+              echo "deb [signed-by=/etc/apt/keyrings/opennebula.gpg,0B2D385C7C9304B11A0367B905A05927906DC27C] https://downloads.opennebula.io/repo/7.4.1/Ubuntu/26.04 stable opennebula" > /etc/apt/sources.list.d/opennebula.list
+              apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update -q
+              packages=(opennebula-node-lxc=7.4.1-1 unattended-upgrades needrestart)
+              apt-cache policy opennebula-node-lxc opennebula-common opennebula-rubygems lxc
+              dpkg-query -W > /tmp/before.tsv
+              apt-get --simulate --no-remove install "${packages[@]}" | tee /tmp/plan
+              if grep -Eq "^Inst opennebula-node-kvm([ :]|$)" /tmp/plan; then
+                echo "Unexpected KVM node package in native LXC plan" >&2
+                exit 1
+              fi
+              # Retain only in this disposable container for native archive inspection.
+              rm -f /etc/apt/apt.conf.d/docker-clean
+              apt-get -o Acquire::Retries=3 --download-only --no-remove install -y -q "${packages[@]}"
+              dpkg-query -W > /tmp/after.tsv
+              cmp /tmp/before.tsv /tmp/after.tsv
+              found=0
+              for archive in /var/cache/apt/archives/*.deb; do
+                pkg=$(dpkg-deb -f "$archive" Package)
+                case "$pkg" in
+                  opennebula-node-kvm) exit 1 ;;
+                  opennebula-node-lxc)
+                    test "$(dpkg-deb -f "$archive" Version)" = 7.4.1-1
+                    arch=$(dpkg-deb -f "$archive" Architecture)
+                    [[ "$arch" == amd64 || "$arch" == all ]]
+                    dpkg-deb -f "$archive" Package Version Architecture Depends Conflicts
+                    sha256sum "$archive"
+                    found=$((found + 1))
+                    ;;
+                  opennebula-common|opennebula-rubygems|lxc)
+                    dpkg-deb -f "$archive" Package Version Architecture
+                    ;;
+                esac
+              done
+              test "$found" -eq 1
+              echo "Signed APT package acquisition passed; node packages were not installed."
+            '
+
   build:
+    needs: lxc-package
     runs-on: ubuntu-24.04
     # Snapshot service can be slow; bound the cold build including two ISO passes.
     timeout-minutes: 65
