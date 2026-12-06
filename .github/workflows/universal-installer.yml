@@ -125,7 +125,9 @@ jobs:
             -display none -monitor none -serial stdio -no-reboot 2>&1 | tee serial.log
           tr -d '\r' < serial.log > serial-clean.log
           test "$(grep -Fxc MYNEBULA_LXC_PACKAGE_PASS serial-clean.log)" -eq 1
-          ! grep -q '^MYNEBULA_LXC_PACKAGE_FAIL=' serial-clean.log
+          if grep -q '^MYNEBULA_LXC_PACKAGE_FAIL=' serial-clean.log; then
+            exit 1
+          fi
           echo 'Native LXC package and lxcfs service qualification passed; guest lifecycle remains untested.' >> "$GITHUB_STEP_SUMMARY"
 
   build:
