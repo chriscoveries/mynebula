@@ -14,79 +14,119 @@ permissions:
 
 jobs:
   lxc-package:
-    # Fresh disposable container; configure packages with service starts suppressed.
-    # Live package qualification, not an ISO build input.
+    # The LXC postinst loads kernel modules; a Docker rootfs cannot prove this.
+    # Live package qualification on a disposable guest, not an ISO build input.
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 50
     steps:
-      - name: Verify signed native LXC package and configure its cached dependency closure
+      - name: Verify signed Ubuntu cloud image and qualify native LXC packages in a VM
         shell: bash
         run: |
-          docker run --rm --platform linux/amd64 \
-            ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd \
-            bash -euo pipefail -c '
-              export LC_ALL=C DEBIAN_FRONTEND=noninteractive
-              apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update -q
-              apt-get -o Acquire::Retries=3 install -y -q --no-install-recommends ca-certificates curl gpg
-              install -d -m 0755 /etc/apt/keyrings
-              curl --fail --location --retry 3 --max-time 60 https://downloads.opennebula.io/repo/repo2.key |
-                gpg --batch --dearmor -o /etc/apt/keyrings/opennebula.gpg
-              chmod 0644 /etc/apt/keyrings/opennebula.gpg
-              echo "deb [signed-by=/etc/apt/keyrings/opennebula.gpg,0B2D385C7C9304B11A0367B905A05927906DC27C] https://downloads.opennebula.io/repo/7.4.1/Ubuntu/26.04 stable opennebula" > /etc/apt/sources.list.d/opennebula.list
-              apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update -q
-              packages=(opennebula-node-lxc=7.4.1-1 unattended-upgrades needrestart)
-              apt-cache policy opennebula-node-lxc opennebula-common opennebula-rubygems lxc
-              dpkg-query -W > /tmp/before.tsv
-              apt-get --simulate --no-remove install "${packages[@]}" | tee /tmp/plan
-              if grep -Eq "^Inst opennebula-node-kvm([ :]|$)" /tmp/plan; then
-                echo "Unexpected KVM node package in native LXC plan" >&2
-                exit 1
-              fi
-              # Retain only in this disposable container for native archive inspection.
-              rm -f /etc/apt/apt.conf.d/docker-clean
-              apt-get -o Acquire::Retries=3 --download-only --no-remove install -y -q "${packages[@]}"
-              dpkg-query -W > /tmp/after.tsv
-              cmp /tmp/before.tsv /tmp/after.tsv
-              found=0
-              for archive in /var/cache/apt/archives/*.deb; do
-                pkg=$(dpkg-deb -f "$archive" Package)
-                case "$pkg" in
-                  opennebula-node-kvm) exit 1 ;;
-                  opennebula-node-lxc)
-                    test "$(dpkg-deb -f "$archive" Version)" = 7.4.1-1
-                    arch=$(dpkg-deb -f "$archive" Architecture)
-                    [[ "$arch" == amd64 || "$arch" == all ]]
-                    dpkg-deb -f "$archive" Package Version Architecture Depends Conflicts
-                    sha256sum "$archive"
-                    found=$((found + 1))
-                    ;;
-                  opennebula-common|opennebula-rubygems|lxc)
-                    dpkg-deb -f "$archive" Package Version Architecture
-                    ;;
-                esac
-              done
-              test "$found" -eq 1
-              echo "Signed APT package acquisition passed; node packages were not installed."
-              # Configure the exact cached packages inside this disposable, non-privileged
-              # Docker invocation. No host mounts, devices or systemd service starts.
-              printf "%s\n" "#!/bin/sh" "exit 101" > /usr/sbin/policy-rc.d
-              chmod 0755 /usr/sbin/policy-rc.d
-              apt-get --no-download --no-remove install -y -q "${packages[@]}"
-              apt-get check
-              audit=$(dpkg --audit)
-              test -z "$audit" || { printf "%s\n" "$audit" >&2; exit 1; }
-              for pkg in opennebula-node-lxc opennebula-common opennebula-rubygems lxc; do
-                test "$(dpkg-query -W -f="\${Status}" "$pkg")" = "install ok installed"
-                dpkg-query -W "$pkg"
-              done
-              test "$(dpkg-query -W -f="\${Version}" opennebula-node-lxc)" = 7.4.1-1
-              test "$(dpkg-query -W -f="\${Status}" opennebula-node-kvm 2>/dev/null || true)" != "install ok installed"
-              getent passwd oneadmin
-              getent group oneadmin
-              test -d /var/lib/one
-              lxc-start --version
-              echo "Native LXC package configuration passed (service and guest runtime untested)."
-            '
+          sudo apt-get -o Acquire::Retries=3 update -q
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf cloud-image-utils ubuntu-keyring
+          dpkg-query -W qemu-system-x86 qemu-utils ovmf cloud-image-utils ubuntu-keyring
+          work=$(mktemp -d "$RUNNER_TEMP/lxc-package.XXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          release=https://cloud-images.ubuntu.com/resolute/20261129
+          image=resolute-server-cloudimg-amd64.img
+          for name in SHA256SUMS SHA256SUMS.gpg "$image"; do
+            curl --fail --location --retry 3 --retry-all-errors --max-time 600 -o "$name" "$release/$name"
+          done
+          gpgv --keyring /usr/share/keyrings/ubuntu-cloudimage-keyring.gpg SHA256SUMS.gpg SHA256SUMS
+          awk -v name="$image" '$2 == "*" name || $2 == name {print; n++} END {if (n != 1) exit 1}' SHA256SUMS | sha256sum --check --strict
+          sha256sum "$image"
+          qemu-img resize -f qcow2 "$image" 12G
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
+          printf 'instance-id: mynebula-lxc-package\nlocal-hostname: mynebula-proof\n' > meta-data
+          cat > user-data <<'GUEST'
+          #!/bin/bash
+          set -euo pipefail
+          exec >/dev/ttyS0 2>&1
+          trap 'rc=$?; if (( rc != 0 )); then printf "\nMYNEBULA_LXC_PACKAGE_FAIL=%s\n" "$rc"; fi; sync; systemctl poweroff --no-block' EXIT
+          . /etc/os-release
+          test "$VERSION_ID" = 26.04
+          uname -r
+          export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+          apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update -q
+          apt-get -o Acquire::Retries=3 install -y -q --no-install-recommends ca-certificates curl gpg
+          install -d -m 0755 /etc/apt/keyrings
+          curl --fail --location --retry 3 --max-time 60 https://downloads.opennebula.io/repo/repo2.key |
+            gpg --batch --dearmor -o /etc/apt/keyrings/opennebula.gpg
+          chmod 0644 /etc/apt/keyrings/opennebula.gpg
+          echo "deb [signed-by=/etc/apt/keyrings/opennebula.gpg,0B2D385C7C9304B11A0367B905A05927906DC27C] https://downloads.opennebula.io/repo/7.4.1/Ubuntu/26.04 stable opennebula" > /etc/apt/sources.list.d/opennebula.list
+          apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update -q
+          packages=(opennebula-node-lxc=7.4.1-1 unattended-upgrades needrestart)
+          apt-cache policy opennebula-node-lxc opennebula-common opennebula-rubygems lxc
+          dpkg-query -W > /tmp/before.tsv
+          apt-get --simulate --no-remove install "${packages[@]}" | tee /tmp/plan
+          if grep -Eq "^Inst opennebula-node-kvm([ :]|$)" /tmp/plan; then
+            echo "Unexpected KVM node package in native LXC plan" >&2
+            exit 1
+          fi
+          # Inspect the signed cached archive closure before configuring it.
+          apt-get -o Acquire::Retries=3 --download-only --no-remove install -y -q "${packages[@]}"
+          dpkg-query -W > /tmp/after.tsv
+          cmp /tmp/before.tsv /tmp/after.tsv
+          found=0
+          for archive in /var/cache/apt/archives/*.deb; do
+            pkg=$(dpkg-deb -f "$archive" Package)
+            case "$pkg" in
+              opennebula-node-kvm) exit 1 ;;
+              opennebula-node-lxc)
+                test "$(dpkg-deb -f "$archive" Version)" = 7.4.1-1
+                arch=$(dpkg-deb -f "$archive" Architecture)
+                [[ "$arch" == amd64 || "$arch" == all ]]
+                dpkg-deb -f "$archive" Package Version Architecture Depends Conflicts
+                sha256sum "$archive"
+                found=$((found + 1))
+                ;;
+              opennebula-common|opennebula-rubygems|lxc)
+                dpkg-deb -f "$archive" Package Version Architecture
+                ;;
+            esac
+          done
+          test "$found" -eq 1
+          echo "Signed APT package acquisition passed; node packages were not installed."
+          # Execute the real package maintainer scripts against the guest kernel.
+          command -v modprobe
+          apt-get --no-download --no-remove install -y -q "${packages[@]}"
+          apt-get check
+          audit=$(dpkg --audit)
+          test -z "$audit" || { printf "%s\n" "$audit" >&2; exit 1; }
+          for pkg in opennebula-node-lxc opennebula-common opennebula-rubygems lxc; do
+            test "$(dpkg-query -W -f="${Status}" "$pkg")" = "install ok installed"
+            dpkg-query -W "$pkg"
+          done
+          test "$(dpkg-query -W -f="${Version}" opennebula-node-lxc)" = 7.4.1-1
+          test "$(dpkg-query -W -f="${Status}" opennebula-node-kvm 2>/dev/null || true)" != "install ok installed"
+          getent passwd oneadmin
+          getent group oneadmin
+          test -d /var/lib/one
+          lxc-start --version
+          test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs
+          systemctl --failed --no-pager
+          systemctl is-active lxcfs.service
+          printf '\nMYNEBULA_LXC_PACKAGE_PASS\n'
+          GUEST
+          bash -n user-data
+          cloud-localds seed.img user-data meta-data
+          accel=(-accel tcg -cpu max)
+          if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+            accel=(-accel kvm -cpu host)
+          fi
+          # No shared folders, host devices, SSH forwarding or frontend credentials.
+          timeout --kill-after=30s 35m qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 2 -m 4096 \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+            -drive if=pflash,format=raw,file=vars.fd \
+            -drive if=virtio,format=qcow2,file="$image" \
+            -drive if=virtio,format=raw,readonly=on,file=seed.img \
+            -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+            -display none -monitor none -serial stdio -no-reboot 2>&1 | tee serial.log
+          tr -d '\r' < serial.log > serial-clean.log
+          test "$(grep -Fxc MYNEBULA_LXC_PACKAGE_PASS serial-clean.log)" -eq 1
+          ! grep -q '^MYNEBULA_LXC_PACKAGE_FAIL=' serial-clean.log
+          echo 'Native LXC package and lxcfs service qualification passed; guest lifecycle remains untested.' >> "$GITHUB_STEP_SUMMARY"
 
   build:
     needs: lxc-package
