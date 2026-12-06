@@ -68,7 +68,25 @@ In the tailnet admin console confirm the intended device is waiting for approval
 }
 ```
 
-The frontend joins the approval record to the current tagged peer by its stable node ID, generated name and literal tailnet address. It verifies the route uses `tailscale0`, checks the console fingerprint, then reads LXC readiness over strictly pinned SSH as oneadmin. It rechecks the record, peer, route and SSH before each create. OpenNebula gets the same literal address and verified host key. The generated node name names its dedicated cluster. This pilot uses device approval and the pinned data-plane handshake without a Tailscale API credential. [Tailscale device approval](https://tailscale.com/docs/features/access-control/device-management/device-approval)
+The frontend joins the approval record to the current tagged peer by its stable node ID (the peer's `ID` field), generated name and literal tailnet address. It verifies the route uses `tailscale0`, checks the console fingerprint, then reads current LXCFS readiness and the provisioning report over strictly pinned SSH as oneadmin. It rechecks the peer, route, native SSH and approval record before each create. OpenNebula gets the same literal address and verified host key. The generated node name names its dedicated cluster. This pilot uses device approval and the pinned data-plane handshake without a Tailscale API credential. [Tailscale device approval](https://tailscale.com/docs/features/access-control/device-management/device-approval)
+
+Set the effective native OpenNebula SSH policy for this approved address in oneadmin's private SSH configuration. Place the address-specific block before broader defaults. The program checks the effective destination, port, interface, pin file and strict policy using the same SSH user and address as the native driver. It checks the stored pin and opens a native SSH session again even on a replay. [OpenNebula driver SSH](https://github.com/OpenNebula/one/blob/108d8922c2073b0950281bc3f8ed86782e527fff/src/mad/ruby/CommandManager.rb#L265-L273) · [OpenNebula SSH configuration](https://docs.opennebula.io/7.4/product/control_plane_configuration/large-scale_deployment/advanced_ssh_usage/)
+
+```sshconfig
+Host APPROVED_TAILNET_IPV4
+    User oneadmin
+    Port 22
+    BindInterface tailscale0
+    HostKeyAlgorithms ssh-ed25519
+    StrictHostKeyChecking yes
+    VerifyHostKeyDNS no
+    UserKnownHostsFile ~/.ssh/known_hosts
+    GlobalKnownHostsFile /dev/null
+    ProxyCommand none
+    ProxyJump none
+    ControlMaster no
+    ControlPath none
+```
 
 ```sh
 sudo python3 scripts/frontend-autoregister.py \
@@ -89,7 +107,8 @@ The operator downloads the CI artifact directly to the disposable VM platform an
 | Probe a pending device from the frontend | The recorded tailnet address cannot complete pinned SSH while approval is pending. Exercise the connection separately from checking whether an approval record exists. |
 | Approve one and deny the other | Only the approved, fingerprint-matched device can register in a dedicated native LXC cluster. |
 | Use the wrong console fingerprint | Refusal before SSH login or OpenNebula writes. |
-| Reboot while waiting for approval | The same device and host key resume from the installed system. |
+| Change the effective native SSH settings in the disposable frontend context | Conflicting destination, proxy, host-key enforcement or mux settings refuse even when the independent pinned probe succeeds. Restore the scoped settings and verify native monitoring uses the approved address. |
+| Reboot while waiting for approval | The same device and host key resume from the installed system. Check that a prior readiness report cannot admit a rebooted node until the new boot has an active LXCFS service and readable FUSE mount. |
 | Revoke the reusable key and deauthorize the device | A fresh join with the revoked key fails. Record elapsed time from deauthorization to the frontend's first failed pinned SSH probe and verify reconciliation refuses with the prior approval record still present. |
 | Decline the disk | Local installer holds. Compare the powered-off disposable disks and retain the console refusal. |
 

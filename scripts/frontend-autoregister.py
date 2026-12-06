@@ -11,6 +11,7 @@ from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import stat
 import subprocess
@@ -22,6 +23,12 @@ NODE = re.compile(r"nebula-[0-9a-f]{12}")
 ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 FINGERPRINT = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")
 TAILNET_INTERFACE = "tailscale0"
+READINESS = (
+    "systemctl is-active --quiet lxcfs.service && "
+    "findmnt -rn --mountpoint /var/lib/lxcfs -o FSTYPE | grep -Fxq fuse.lxcfs && "
+    "timeout 5 grep -q '^MemTotal:' /var/lib/lxcfs/proc/meminfo && "
+    "cat /var/lib/mynebula/verification.json"
+)
 
 
 class Refused(ValueError):
@@ -44,7 +51,9 @@ def unique_fields(pairs):
 
 
 def read_private(path, maximum, forbidden_mode):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+    with os.fdopen(
+        os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
+    ) as stream:
         info = os.fstat(stream.fileno())
         if (
             not stat.S_ISREG(info.st_mode)
@@ -61,7 +70,9 @@ def read_private(path, maximum, forbidden_mode):
 
 def approval(path, selected):
     try:
-        record = json.loads(read_private(path, 4096, 0o022), object_pairs_hook=unique_fields)
+        record = json.loads(
+            read_private(path, 4096, 0o022), object_pairs_hook=unique_fields
+        )
     except (OSError, ValueError, RecursionError):
         raise Refused("approved-record-unverified") from None
     if (
@@ -91,9 +102,12 @@ def tailnet_route(address):
 
 
 def peer_address(record):
-    status = json.loads(run(["tailscale", "status", "--json"]).stdout, object_pairs_hook=unique_fields)
+    status = json.loads(
+        run(["tailscale", "status", "--json"]).stdout, object_pairs_hook=unique_fields
+    )
     peers = [
-        peer for peer in (status.get("Peer") or {}).values()
+        peer
+        for peer in (status.get("Peer") or {}).values()
         if peer.get("ID") == record["node_id"]
     ]
     if status.get("BackendState") != "Running" or len(peers) != 1:
@@ -110,7 +124,10 @@ def peer_address(record):
     ):
         raise Refused("approved-device-identity-differs")
     address = record["tailnet_address"]
-    if not isinstance(peer.get("TailscaleIPs"), list) or address not in peer["TailscaleIPs"]:
+    if (
+        not isinstance(peer.get("TailscaleIPs"), list)
+        or address not in peer["TailscaleIPs"]
+    ):
         raise Refused("approved-device-address-differs")
     tailnet_route(address)
     return address
@@ -120,7 +137,9 @@ def scanned_key(address, fingerprint):
     scan = run(["ssh-keyscan", "-T", "5", "-t", "ed25519", address], check=False)
     if scan.returncode or len(scan.stdout) > 4096:
         raise Refused("host-key-unverified")
-    rows = [line.split() for line in scan.stdout.splitlines() if not line.startswith("#")]
+    rows = [
+        line.split() for line in scan.stdout.splitlines() if not line.startswith("#")
+    ]
     if len(rows) != 1 or len(rows[0]) != 3 or rows[0][:2] != [address, "ssh-ed25519"]:
         raise Refused("host-key-unverified")
     blob = rows[0][2]
@@ -130,7 +149,9 @@ def scanned_key(address, fingerprint):
         raise Refused("host-key-unverified") from None
     if len(contents) != 51 or not contents.startswith(b"\0\0\0\x0bssh-ed25519\0\0\0 "):
         raise Refused("host-key-unverified")
-    actual = "SHA256:" + base64.b64encode(hashlib.sha256(contents).digest()).decode().rstrip("=")
+    actual = "SHA256:" + base64.b64encode(
+        hashlib.sha256(contents).digest()
+    ).decode().rstrip("=")
     if not hmac.compare_digest(actual, fingerprint):
         raise Refused("host-key-mismatch")
     return f"ssh-ed25519 {blob}"
@@ -145,16 +166,35 @@ def verified(address, key):
         Path(directory).chmod(0o755)
         probe = run(
             [
-                "ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-                "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
-                "-o", "HostKeyAlgorithms=ssh-ed25519",
-                "-o", f"BindInterface={TAILNET_INTERFACE}",
-                "-o", "GlobalKnownHostsFile=/dev/null", "-o", f"UserKnownHostsFile={pin}",
-                address, "cat /var/lib/mynebula/verification.json",
+                "ssh",
+                "-F",
+                "/dev/null",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=10",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "UpdateHostKeys=no",
+                "-o",
+                "HostKeyAlgorithms=ssh-ed25519",
+                "-o",
+                f"BindInterface={TAILNET_INTERFACE}",
+                "-o",
+                "GlobalKnownHostsFile=/dev/null",
+                "-o",
+                f"UserKnownHostsFile={pin}",
+                address,
+                READINESS,
             ],
             user="oneadmin",
             check=False,
         )
+    return ready_report(probe)
+
+
+def ready_report(probe):
     if probe.returncode or len(probe.stdout) > 4096:
         return False
     try:
@@ -172,36 +212,95 @@ def verified(address, key):
     )
 
 
-def pin_for_opennebula(name, key):
+def check_native_policy(address, home, configuration):
+    options = dict(
+        line.split(None, 1) for line in configuration.splitlines() if " " in line
+    )
+    required = {
+        "user": "oneadmin",
+        "hostname": address,
+        "port": "22",
+        "bindinterface": TAILNET_INTERFACE,
+        "hostkeyalgorithms": "ssh-ed25519",
+        "globalknownhostsfile": "/dev/null",
+        "stricthostkeychecking": "true",
+        "verifyhostkeydns": "false",
+        "controlmaster": "false",
+    }
+    no_override = (
+        "bindaddress",
+        "hostkeyalias",
+        "knownhostscommand",
+        "proxycommand",
+        "proxyjump",
+        "controlpath",
+    )
+    if (
+        any(options.get(name) != value for name, value in required.items())
+        or any(options.get(name, "none") != "none" for name in no_override)
+        or options.get("userknownhostsfile")
+        not in {
+            "~/.ssh/known_hosts",
+            str(home / ".ssh" / "known_hosts"),
+        }
+    ):
+        raise Refused("opennebula-ssh-policy-differs")
+
+
+def native_policy(address):
+    # OpenNebula's native driver invokes ssh as oneadmin without a separate config.
+    home = Path(pwd.getpwnam("oneadmin").pw_dir)
+    configuration = run(["ssh", "-G", "-n", address], user="oneadmin").stdout
+    check_native_policy(address, home, configuration)
+
+
+def pin_for_opennebula(name, key, *, install):
     # Keep the verified pin in OpenNebula's existing oneadmin SSH store.
     # The command runs with oneadmin's filesystem privileges.
     result = run(
         [
-            "sh", "-ec",
-            '''
+            "sh",
+            "-ec",
+            """
 umask 077
 file="$HOME/.ssh/known_hosts"
 test -d "$HOME/.ssh"
 test ! -L "$file"
-test -e "$file" || : >"$file"
+if [ ! -e "$file" ]; then
+    test "$3" = install
+    : >"$file"
+fi
 test -f "$file"
 test -r "$file"
-test -w "$file"
 entry="$1 $2"
 present=$(ssh-keygen -F "$1" -f "$file" | sed '/^#/d')
 if [ -z "$present" ]; then
+    test "$3" = install
+    test -w "$file"
     printf '\n%s\n' "$entry" >> "$file"
 elif [ "$present" != "$entry" ]; then
     exit 1
 fi
-''',
-            "mynebula-pin", name, key,
+""",
+            "mynebula-pin",
+            name,
+            key,
+            "install" if install else "verify",
         ],
         user="oneadmin",
         check=False,
     )
     if result.returncode:
         raise Refused("opennebula-host-pin-conflict")
+
+
+def native_ready(address, key):
+    native_policy(address)
+    pin_for_opennebula(address, key, install=False)
+    if not ready_report(
+        run(["ssh", "-n", address, READINESS], user="oneadmin", check=False)
+    ):
+        raise Refused("opennebula-pinned-node-not-ready")
 
 
 def pool(command, object_type):
@@ -224,6 +323,16 @@ def reconcile(args):
     key = scanned_key(address, record["fingerprint"])
     if not verified(address, key):
         raise Refused("pinned-node-not-ready")
+    native_policy(address)
+
+    def require_approval():
+        if approval(args.approved_record, args.only_node) != record:
+            raise Refused("approved-record-changed")
+
+    def recheck():
+        peer_address(record)
+        native_ready(address, key)
+        require_approval()
 
     host = named(pool("onehost", "HOST"), address)
     cluster = named(pool("onecluster", "CLUSTER"), args.only_node)
@@ -232,16 +341,11 @@ def reconcile(args):
             raise Refused("existing-host-cluster-differs")
         if host.get("IM_MAD") != "lxc" or host.get("VM_MAD") != "lxc":
             raise Refused("existing-host-driver-differs")
+        recheck()
         return 0 if str(host.get("STATE")) == "2" else 1
 
-    def recheck():
-        if approval(args.approved_record, args.only_node) != record:
-            raise Refused("approved-record-changed")
-        if peer_address(record) != address:
-            raise Refused("approved-device-identity-changed")
-        if not verified(address, key):
-            raise Refused("pinned-node-unreachable")
-
+    require_approval()
+    pin_for_opennebula(address, key, install=True)
     if cluster is None:
         recheck()
         run(["onecluster", "create", args.only_node], user="oneadmin")
@@ -252,15 +356,26 @@ def reconcile(args):
     if any(str(row.get("CLUSTER_ID")) == cluster_id for row in pool("onehost", "HOST")):
         raise Refused("dedicated-cluster-occupied")
     recheck()
-    pin_for_opennebula(address, key)
     run(
-        ["onehost", "create", address, "-i", "lxc", "-v", "lxc", "--cluster", cluster_id],
+        [
+            "onehost",
+            "create",
+            address,
+            "-i",
+            "lxc",
+            "-v",
+            "lxc",
+            "--cluster",
+            cluster_id,
+        ],
         user="oneadmin",
     )
     host = named(pool("onehost", "HOST"), address)
     if (
-        host is None or str(host["CLUSTER_ID"]) != cluster_id
-        or host.get("IM_MAD") != "lxc" or host.get("VM_MAD") != "lxc"
+        host is None
+        or str(host["CLUSTER_ID"]) != cluster_id
+        or host.get("IM_MAD") != "lxc"
+        or host.get("VM_MAD") != "lxc"
     ):
         raise Refused("new-host-readback-differs")
     print("Approved node registered in its dedicated native LXC cluster.")
@@ -276,7 +391,9 @@ def main():
         parser.error("--only-node requires an exact generated node name")
     if os.geteuid() != 0:
         raise Refused("frontend-root-required")
-    fd = os.open("/run/mynebula-enroll.lock", os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 0o600)
+    fd = os.open(
+        "/run/mynebula-enroll.lock", os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 0o600
+    )
     with os.fdopen(fd, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return reconcile(args)
@@ -288,6 +405,13 @@ if __name__ == "__main__":
     except Refused as error:
         print(f"MyNebula enrollment refused: {error}", file=sys.stderr)
         sys.exit(1)
-    except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError):
+    except (
+        AttributeError,
+        KeyError,
+        OSError,
+        TypeError,
+        ValueError,
+        subprocess.SubprocessError,
+    ):
         print("MyNebula enrollment refused by a frontend check", file=sys.stderr)
         sys.exit(1)
