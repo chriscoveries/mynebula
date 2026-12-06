@@ -36,6 +36,7 @@ Only admin-owned templates can then name a disk or set the envelope. The CI acco
   - `TEMPLATE/#<ci> USE`;
   - `NET/#<ci-net> USE`;
   - `DATASTORE/#<ci-system-ds> USE`.
+  - `HOST/#<ci-host> MANAGE`, one rule per CI host. The scheduler only dispatches a VM to a host on which the VM's owner holds HOST MANAGE; without it the VM stays PENDING with "User is not authorized to use any host". The `onegroup create` default grants this on every host, so delete that default and grant it per CI host only. Host enable, disable and offline need ADMIN, not MANAGE.
 - User `UMASK="177"`.
 - A VM quota sized to the slots: VMS, RUNNING_VMS, CPU, MEMORY and SYSTEM_DISK_SIZE.
 - The credential stays on the frontend until it is staged straight into the provider host.
@@ -44,7 +45,7 @@ Only admin-owned templates can then name a disk or set the envelope. The CI acco
 
 Run as the CI account:
 
-- **Must work:** instantiating the CI template with a context-only extra template.
+- **Must work:** instantiating the CI template with a context-only extra template, **and that VM reaching RUNNING**. Check RUNNING, not only that the instantiate call returned.
 - **Must be refused:**
   - a template or `onevm create` of its own that names a disk, by ID or by name;
   - an extra template that sets `RAW`, `LXC_UNPRIVILEGED=no`, `LXC_PROFILES`, `CPU`/`MEMORY`, `SCHED_REQUIREMENTS`, or a different or extra `DISK`;
