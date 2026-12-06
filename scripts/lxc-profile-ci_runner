@@ -1,0 +1,2 @@
+# MyNebula CI runner profile (admin; LXC_PROFILES is restricted). Install tenant antispoof before guest init.
+lxc.hook.start-host = /usr/local/sbin/mynebula-lxc-start-host
