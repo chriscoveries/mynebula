@@ -1,3 +1,4 @@
+import base64
 from contextlib import contextmanager, nullcontext
 import importlib.util
 from io import StringIO
@@ -13,6 +14,11 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "render-autoinstall.py"
+# RFC 8032 public test vector, in the SSH wire format; no private key.
+PUBLIC_KEY = "ssh-ed25519 " + base64.b64encode(
+    b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
+    + bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+).decode("ascii")
 
 
 def load_render():
@@ -199,6 +205,91 @@ class PrepareTests(unittest.TestCase):
             patch.object(self.media, "write") as write,
         ):
             yield console, read_seed, disk, write
+
+    def test_private_seed_validation_is_shared_before_install_and_firstboot(self):
+        media = load_media()
+        seed = {
+            "admin_public_key": PUBLIC_KEY,
+            "frontend_oneadmin_public_key": PUBLIC_KEY,
+            "disk_serial": "APPROVED_123",
+        }
+        valid = seed | {
+            "tailscale_auth_key": "tskey-auth-fixture",
+            "wifi": {"ssid": "Fixture", "psk": "fixture-password"},
+        }
+        for value in (seed, valid):
+            with patch.object(media, "seed_file", return_value=json.dumps(value).encode()):
+                self.assertEqual(media.read_seed(Path("unused"))[0], value)
+        for update in (
+            {"tailscale_auth_key": 123},
+            {"tailscale_auth_key": "secret-invalid-fixture"},
+            {"wifi": {"ssid": "Fixture", "psk": "short"}},
+            {"wifi": {"ssid": "", "psk": "fixture-password"}},
+            {"wifi": {"ssid": "\ud800", "psk": "fixture-password"}},
+            {"wifi": {"ssid": "Fixture", "psk": "fixture-password", "extra": True}},
+        ):
+            with self.subTest(update=update), patch.object(
+                media, "seed_file", return_value=json.dumps(seed | update).encode()
+            ), self.assertRaises(ValueError) as error:
+                media.read_seed(Path("unused"))
+            self.assertNotIn("secret-invalid-fixture", str(error.exception))
+
+    def test_public_key_validation_uses_native_parser(self):
+        media = load_media()
+        self.assertEqual(media.public_key(PUBLIC_KEY), PUBLIC_KEY)
+        for malformed in (
+            "ssh-ed25519 AAAA",
+            "ssh-rsa " + PUBLIC_KEY.split()[1],
+            PUBLIC_KEY + " comment",
+        ):
+            with self.subTest(malformed=malformed), self.assertRaises(ValueError):
+                media.public_key(malformed)
+        with patch.object(media.subprocess, "run", side_effect=subprocess.TimeoutExpired("ssh-keygen", 5)):
+            with self.assertRaisesRegex(ValueError, "validation timed out"):
+                media.public_key(PUBLIC_KEY)
+
+    def test_duplicate_private_seed_fields_are_refused_at_any_depth(self):
+        media = load_media()
+        for raw in (
+            b'{"disk_serial":"APPROVED_123","disk_serial":"OTHER_456"}',
+            b'{"wifi":{"ssid":"one","ssid":"two"}}',
+        ):
+            with patch.object(media, "seed_file", return_value=raw):
+                with self.assertRaisesRegex(ValueError, "duplicate private.json field"):
+                    media.read_seed(Path("unused"))
+
+    def test_invalid_seed_never_reaches_disk_confirmation(self):
+        seed = {
+            "admin_public_key": PUBLIC_KEY,
+            "frontend_oneadmin_public_key": PUBLIC_KEY,
+            "disk_serial": self.serial,
+        }
+        wifi = {"ssid": "Fixture", "psk": "fixture-password"}
+        cases = [
+            seed | {"admin_public_key": "ssh-ed25519 AAAA"},
+            seed | {"frontend_oneadmin_public_key": "ssh-ed25519 AAAA"},
+            seed | {"tailscale_auth_key": "invalid"},
+            seed | {"wifi": {"ssid": "Fixture", "psk": "short"}},
+            seed | {"wifi": wifi},  # valid seed, no wireless adapter
+        ]
+        for value in cases:
+            with (
+                self.subTest(value=value),
+                patch.object(Path, "read_text", return_value="mynebula.install=1"),
+                patch.object(self.media, "secret_device", return_value="/dev/fixture"),
+                patch.object(self.media, "volume_id", return_value="1234-ABCD"),
+                patch.object(self.media, "mounted", return_value=nullcontext(Path("/fixture"))),
+                patch.object(self.media, "seed_file", return_value=json.dumps(value).encode()),
+                patch.object(self.media, "network_devices", return_value=(["eth0"], [])),
+                patch.object(self.media, "target_snapshot") as disk,
+                patch.object(self.media, "install_console") as console,
+                patch.object(self.media, "write") as write,
+            ):
+                with self.assertRaises(ValueError):
+                    self.media.prepare(Path("autoinstall.yaml"))
+                disk.assert_not_called()
+                console.assert_not_called()
+                write.assert_not_called()
 
     def test_default_boot_does_not_enter_prepare(self):
         with (
