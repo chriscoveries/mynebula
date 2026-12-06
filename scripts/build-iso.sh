@@ -115,6 +115,18 @@ if [[ "$1" == --universal ]]; then
     -boot_image any replay -boot_image any appended_part_as=gpt -padding 0 \
     "${iso_dates[@]}" \
     -append_partition 3 EBD0A0A2-B9E5-4433-87C0-68B6B72699C7 "$TMP/private.img"
+  # Reopen the completed ISO, never the staging tree alone. Reproducible
+  # output can still reproducibly contain the wrong or missing payload.
+  mkdir "$TMP/readback"
+  xorriso -osirrox on -indev "$TMP/node.iso" \
+    -extract /mynebula "$TMP/readback/media" \
+    -extract /autoinstall.yaml "$TMP/readback/autoinstall.yaml" \
+    -extract /boot/grub/grub.cfg "$TMP/readback/grub.cfg"
+  diff --brief --recursive --no-dereference "$TMP/media" "$TMP/readback/media"
+  cmp "$TMP/media/autoinstall.json" "$TMP/readback/autoinstall.yaml"
+  cmp "$TMP/grub.cfg" "$TMP/readback/grub.cfg"
+  rm -rf -- "$TMP/readback"
+  echo 'Embedded installer payload, offline packages and boot configuration match staging.'
   boot="$(xorriso -indev "$TMP/node.iso" -report_el_torito plain 2>&1)"
   grep -Eq 'El Torito boot img.* BIOS ' <<<"$boot"
   grep -Eq 'El Torito boot img.* UEFI ' <<<"$boot"
