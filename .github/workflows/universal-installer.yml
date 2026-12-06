@@ -229,6 +229,74 @@ jobs:
           verify_proof
           test "$(attach_proof cat /tmp/proof)" = persisted
           stop_proof
+          # Native veth/bridge proof in the disposable VM only. Keep the
+          # original empty-network config for the already qualified reboot path.
+          # No physical NIC, default route, NAT or production network policy.
+          ip link add mnproof0 type bridge
+          ip addr add 192.0.2.1/29 dev mnproof0
+          ip link set mnproof0 up
+          cp "$proof/containers/proof/config" "$proof/original.config"
+          peer="$proof/containers/peer"
+          install -d -m 0711 "$peer"
+          cp -a "$rootfs" "$peer/"
+          sed -e "s|^lxc.rootfs.path = .*|lxc.rootfs.path = dir:$peer/rootfs|" \
+              -e 's/^lxc.uts.name = .*/lxc.uts.name = mynebula-lxc-peer/' \
+              "$proof/original.config" > "$peer/config"
+          chmod 0600 "$peer/config"
+          configure_bridge() {
+            local config="$1" address="$2"
+            sed -i 's/^lxc.net.0.type = empty$/lxc.net.0.type = veth/' "$config"
+            cat >> "$config" <<NET
+          lxc.net.0.flags = up
+          lxc.net.0.link = mnproof0
+          lxc.net.0.name = eth0
+          lxc.net.0.ipv4.address = $address/29
+          NET
+          }
+          configure_bridge "$proof/containers/proof/config" 192.0.2.2
+          configure_bridge "$peer/config" 192.0.2.3
+          # OpenNebula 7.4 uses a shared mapping range. Keep it here to prove
+          # independent namespaces/rootfs rather than inventing a new UID policy.
+          start_proof
+          verify_proof
+          if ! timeout 60 lxc-start -P "$proof/containers" -n peer -d -l DEBUG -o "$proof/peer.log"; then
+            tail -n 120 "$proof/peer.log" || true
+            exit 1
+          fi
+          timeout 30 lxc-wait -P "$proof/containers" -n peer -s RUNNING -t 25
+          attach_peer() {
+            timeout 15 lxc-attach -P "$proof/containers" -n peer --clear-env -- /bin/busybox "$@"
+          }
+          pid_a=$(lxc-info -P "$proof/containers" -n proof -pH)
+          pid_b=$(lxc-info -P "$proof/containers" -n peer -pH)
+          [[ "$pid_a" =~ ^[1-9][0-9]*$ && "$pid_b" =~ ^[1-9][0-9]*$ ]]
+          for ns in mnt pid net ipc user; do
+            test "$(readlink "/proc/$pid_a/ns/$ns")" != "$(readlink "/proc/$pid_b/ns/$ns")"
+          done
+          awk '$1 == 0 && $2 == 600100001 && $3 == 65536 {ok=1} END {exit !ok}' "/proc/$pid_b/uid_map"
+          awk '$1 == 0 && $2 == 600100001 && $3 == 65536 {ok=1} END {exit !ok}' "/proc/$pid_b/gid_map"
+          grep -q '(enforce)' "/proc/$pid_b/attr/current"
+          test "$(attach_peer id -u)" = 0
+          attach_peer sh -c 'printf "%s\\n" peer-only > /tmp/proof'
+          test "$(attach_proof cat /tmp/proof)" = persisted
+          test "$(attach_peer cat /tmp/proof)" = peer-only
+          # Check the actual distro applets and exercise TCP in both directions.
+          for applet in httpd wget; do
+            attach_proof --list | grep -Fx "$applet"
+          done
+          attach_proof httpd -p 8080 -h /tmp
+          attach_peer httpd -p 8080 -h /tmp
+          test "$(curl --noproxy '*' --fail --silent --show-error --max-time 10 http://192.0.2.2:8080/proof)" = persisted
+          test "$(curl --noproxy '*' --fail --silent --show-error --max-time 10 http://192.0.2.3:8080/proof)" = peer-only
+          test "$(attach_proof wget -q -O - http://192.0.2.3:8080/proof)" = peer-only
+          test "$(attach_peer wget -q -O - http://192.0.2.2:8080/proof)" = persisted
+          timeout 30 lxc-stop -P "$proof/containers" -n peer -t 15
+          timeout 20 lxc-wait -P "$proof/containers" -n peer -s STOPPED -t 15
+          stop_proof
+          test -z "$(ip -o link show master mnproof0)"
+          ip link del mnproof0
+          mv "$proof/original.config" "$proof/containers/proof/config"
+          printf '\nMYNEBULA_LXC_BRIDGE_PASS\n'
           # Arm a CI-only boot verifier without starting it on this boot.
           # Reserve the second UART for evidence; ttyS0 is the login console.
           test -c /dev/ttyS1
@@ -331,6 +399,7 @@ jobs:
           tr -d '\r' < serial.log > serial-clean.log
           test "$(grep -Fxc MYNEBULA_LXC_PACKAGE_PASS serial-clean.log)" -eq 1
           test "$(grep -Fxc MYNEBULA_LXC_NATIVE_GUEST_PASS serial-clean.log)" -eq 1
+          test "$(grep -Fxc MYNEBULA_LXC_BRIDGE_PASS serial-clean.log)" -eq 1
           if grep -q '^MYNEBULA_LXC_PACKAGE_FAIL=' serial-clean.log; then
             exit 1
           fi
@@ -344,10 +413,10 @@ jobs:
           tr -d '\r' < reboot.log > reboot-clean.log
           tr -d '\r' < reboot.log.proof > reboot-proof-clean.log
           test "$(grep -Fxc MYNEBULA_LXC_REBOOT_PASS reboot-proof-clean.log)" -eq 1
-          if grep -Eq '^MYNEBULA_LXC_(REBOOT_FAIL=|PACKAGE_FAIL=|PACKAGE_PASS$|NATIVE_GUEST_PASS$)' reboot-clean.log reboot-proof-clean.log; then
+          if grep -Eq '^MYNEBULA_LXC_(REBOOT_FAIL=|PACKAGE_FAIL=|PACKAGE_PASS$|NATIVE_GUEST_PASS$|BRIDGE_PASS$)' reboot-clean.log reboot-proof-clean.log; then
             exit 1
           fi
-          echo 'Native LXC package, LXCFS, unprivileged static-rootfs lifecycle, UID/GID map, AppArmor, private network namespace, cgroup settings and persistence across a fresh host boot passed; OpenNebula frontend guest lifecycle remains untested.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Native LXC package, LXCFS, unprivileged static-rootfs lifecycle, UID/GID map, AppArmor, private network namespace, isolated rootfs and namespaces between two guests, TCP over a disposable bridge, cgroup settings and persistence across a fresh host boot passed; OpenNebula frontend guest lifecycle remains untested.' >> "$GITHUB_STEP_SUMMARY"
 
   build:
     needs: lxc-package
