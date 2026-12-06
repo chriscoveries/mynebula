@@ -45,6 +45,7 @@ def receipt():
         "create_count_semantics": "successful-create-events-including-teardown-removals",
         "host_create_count_total": 1,
         "cluster_create_count_total": 1,
+        "approval_record_created_at": "2026-12-06T10:05:00Z",
         "devices": [
             {
                 "label": "device-a",
@@ -147,13 +148,14 @@ def receipt():
         refusal_stage="before-opennebula",
     )
     evidence["outcomes"]["wrong-fingerprint-refused"].update(
-        observed_at="2026-12-06T10:05:00Z",
+        observed_at="2026-12-06T10:04:30Z",
         attempted=True,
-        approval_record_present=True,
+        approval_record_present=False,
         fingerprint_matched=False,
     )
     evidence["outcomes"]["revoked-key-refused"].update(
         observed_at="2026-12-06T10:20:08Z",
+        key_label="key-a",
         reusable_key_revoked=True,
         join_attempted=True,
         join_succeeded=False,
@@ -169,6 +171,7 @@ def receipt():
         before_console_key="key-a",
         after_console_key="key-a",
         attempted=True,
+        approval_record_present=True,
         stale_approval_present=True,
         stale_approval_reused=False,
     )
@@ -181,6 +184,7 @@ def receipt():
         pinned_ssh_route_interface="tailscale0",
         pinned_ssh_host_key_matched=True,
         prior_report_present=True,
+        prior_report_label="report-a",
         approval_record_present=True,
         prior_boot_label="boot-a",
         current_boot_label="boot-b",
@@ -200,6 +204,7 @@ def receipt():
     )
     evidence["outcomes"]["ssh-policy-diff-guard"].update(
         observed_at="2026-12-06T10:08:00Z",
+        approval_record_present=True,
         pinned_probe_reachable=True,
         probe_identity_matched=True,
         probe_identity_label="identity-a",
@@ -391,6 +396,27 @@ class TestVmMatrixReceipt(unittest.TestCase):
         with self.assertRaisesRegex(matrix.InvalidEvidence, "pending, approval"):
             matrix.validate_receipt(evidence, *EXPECTED)
 
+    def test_preapproval_refusals_and_reboot_are_ordered_around_approval_record(self):
+        for case, when in (
+            ("pending-absent-approval-refused", "2026-12-06T10:05:00Z"),
+            ("peer-supplied-key-refused", "2026-12-06T10:05:00Z"),
+            ("wrong-fingerprint-refused", "2026-12-06T10:05:00Z"),
+            ("reboot-same-identity", "2026-12-06T10:04:59Z"),
+        ):
+            with self.subTest(case=case):
+                evidence = receipt()
+                evidence["outcomes"][case]["observed_at"] = when
+                with self.assertRaisesRegex(
+                    matrix.InvalidEvidence, "pending, approval"
+                ):
+                    matrix.validate_receipt(evidence, *EXPECTED)
+
+    def test_approval_record_cannot_postdate_authorized_create(self):
+        evidence = receipt()
+        evidence["approval_record_created_at"] = "2026-12-06T10:10:01Z"
+        with self.assertRaisesRegex(matrix.InvalidEvidence, "pending, approval"):
+            matrix.validate_receipt(evidence, *EXPECTED)
+
     def test_deauthorization_is_bound_to_the_approved_device(self):
         evidence = receipt()
         evidence["deauthorization"]["device_label"] = "device-b"
@@ -470,6 +496,31 @@ class TestVmMatrixReceipt(unittest.TestCase):
                 evidence["outcomes"]["ssh-policy-diff-guard"][field] = value
                 with self.assertRaises(matrix.InvalidEvidence):
                     matrix.validate_receipt(evidence, *EXPECTED)
+
+    def test_ssh_policy_guard_is_bound_to_approved_device_and_record(self):
+        for field, value in (
+            ("device_label", "device-b"),
+            ("approval_record_present", False),
+        ):
+            with self.subTest(field=field):
+                evidence = receipt()
+                evidence["outcomes"]["ssh-policy-diff-guard"][field] = value
+                with self.assertRaisesRegex(matrix.InvalidEvidence, "SSH policy guard"):
+                    matrix.validate_receipt(evidence, *EXPECTED)
+
+    def test_revoked_key_case_names_the_approved_device_key(self):
+        evidence = receipt()
+        evidence["outcomes"]["revoked-key-refused"]["key_label"] = "key-b"
+        with self.assertRaisesRegex(matrix.InvalidEvidence, "revoked key"):
+            matrix.validate_receipt(evidence, *EXPECTED)
+
+    def test_lxcfs_recovery_names_its_prior_report_source(self):
+        evidence = receipt()
+        evidence["outcomes"]["reboot-lxcfs-readiness-recovered"][
+            "prior_report_label"
+        ] = "unredacted-report"
+        with self.assertRaisesRegex(matrix.InvalidEvidence, "current-boot LXCFS"):
+            matrix.validate_receipt(evidence, *EXPECTED)
 
     def test_lxcfs_recovery_requires_a_new_boot_and_no_write_before_readiness(self):
         for field, value in (

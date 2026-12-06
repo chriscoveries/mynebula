@@ -30,6 +30,7 @@ KEY_LABELS = ("key-a", "key-b")
 ENDPOINT_LABELS = ("endpoint-a", "endpoint-b")
 BOOT_LABEL = re.compile(r"boot-[a-z]")
 ENDPOINT_LABEL = re.compile(r"endpoint-[a-z]")
+REPORT_LABEL = re.compile(r"report-[a-z]")
 HEX40 = re.compile(r"[0-9a-f]{40}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 LABEL = re.compile(r"device-[a-z]")
@@ -212,6 +213,7 @@ def validate_receipt(
             "boot_modes",
             "devices",
             "outcomes",
+            "approval_record_created_at",
             "deauthorization",
             "device_end_states",
             "host_create_count_total",
@@ -279,6 +281,7 @@ def validate_receipt(
         raise InvalidEvidence("devices must have distinct opaque identities")
 
     outcomes = receipt["outcomes"]
+    approval_record_created_at = _timestamp(receipt["approval_record_created_at"])
     if not isinstance(outcomes, dict) or set(outcomes) != set(PLAN_CASES):
         raise InvalidEvidence("receipt outcomes differ from the required matrix")
     observed_boot_modes = set()
@@ -460,6 +463,7 @@ def validate_receipt(
                     "before_console_key",
                     "after_console_key",
                     "attempted",
+                    "approval_record_present",
                     "stale_approval_present",
                     "stale_approval_reused",
                 ),
@@ -467,6 +471,7 @@ def validate_receipt(
             if (
                 row["device_label"] != "device-a"
                 or row["attempted"] is not True
+                or row["approval_record_present"] is not True
                 or row["stale_approval_present"] is not True
                 or row["stale_approval_reused"] is not False
                 or row["before_device"] not in LABELS
@@ -500,6 +505,7 @@ def validate_receipt(
                     "pinned_ssh_route_interface",
                     "pinned_ssh_host_key_matched",
                     "prior_report_present",
+                    "prior_report_label",
                     "approval_record_present",
                     "prior_boot_label",
                     "current_boot_label",
@@ -526,6 +532,8 @@ def validate_receipt(
                 or row["pinned_ssh_route_interface"] != "tailscale0"
                 or row["pinned_ssh_host_key_matched"] is not True
                 or row["prior_report_present"] is not True
+                or not isinstance(row["prior_report_label"], str)
+                or not REPORT_LABEL.fullmatch(row["prior_report_label"])
                 or row["approval_record_present"] is not True
                 or not isinstance(row["prior_boot_label"], str)
                 or not BOOT_LABEL.fullmatch(row["prior_boot_label"])
@@ -558,6 +566,7 @@ def validate_receipt(
                 disk=False,
                 frontend=False,
                 extra=(
+                    "approval_record_present",
                     "pinned_probe_reachable",
                     "probe_identity_matched",
                     "probe_identity_label",
@@ -573,7 +582,9 @@ def validate_receipt(
                 ),
             )
             if (
-                row["pinned_probe_reachable"] is not True
+                row["device_label"] != "device-a"
+                or row["approval_record_present"] is not True
+                or row["pinned_probe_reachable"] is not True
                 or row["probe_identity_matched"] is not True
                 or row["probe_identity_label"] != device_identities["device-a"]
                 or row["probe_route_interface"] != "tailscale0"
@@ -710,7 +721,7 @@ def validate_receipt(
             if (
                 row["device_label"] != "device-a"
                 or row["attempted"] is not True
-                or row["approval_record_present"] is not True
+                or row["approval_record_present"] is not False
                 or row["fingerprint_matched"] is not False
             ):
                 raise InvalidEvidence("wrong fingerprint was accepted")
@@ -720,10 +731,17 @@ def validate_receipt(
                 row,
                 disk=False,
                 frontend=False,
-                extra=("reusable_key_revoked", "join_attempted", "join_succeeded"),
+                extra=(
+                    "key_label",
+                    "reusable_key_revoked",
+                    "join_attempted",
+                    "join_succeeded",
+                ),
             )
             if (
-                row["reusable_key_revoked"] is not True
+                row["device_label"] != "device-a"
+                or row["key_label"] != device_keys["device-a"]
+                or row["reusable_key_revoked"] is not True
                 or row["join_attempted"] is not True
                 or row["join_succeeded"] is not False
             ):
@@ -874,6 +892,14 @@ def validate_receipt(
     if any(_timestamp(state["observed_at"]) < ended for state in end_states):
         raise InvalidEvidence("device end state predates the deauthorization probe")
     approved_at = _timestamp(outcomes["approved-only-success"]["observed_at"])
+    absent_approval_at = _timestamp(
+        outcomes["pending-absent-approval-refused"]["observed_at"]
+    )
+    peer_key_at = _timestamp(outcomes["peer-supplied-key-refused"]["observed_at"])
+    wrong_fingerprint_at = _timestamp(
+        outcomes["wrong-fingerprint-refused"]["observed_at"]
+    )
+    reboot_identity_at = _timestamp(outcomes["reboot-same-identity"]["observed_at"])
     pending_probe_at = _timestamp(
         outcomes["pending-data-plane-unreachable"]["observed_at"]
     )
@@ -884,6 +910,11 @@ def validate_receipt(
     if not (
         device_pending_at["device-a"]
         <= pending_probe_at
+        < absent_approval_at
+        < peer_key_at
+        < wrong_fingerprint_at
+        < approval_record_created_at
+        <= reboot_identity_at
         < reboot_readiness_at
         < approved_at
         < started
@@ -895,6 +926,8 @@ def validate_receipt(
         )
     if replay_at <= approved_at:
         raise InvalidEvidence("replay refusal must follow the approved host create")
+    if approval_record_created_at > approved_at:
+        raise InvalidEvidence("approval record postdates authorized host registration")
     for name, row in outcomes.items():
         observed_at = _timestamp(row["observed_at"])
         if observed_at < device_pending_at[row["device_label"]]:
