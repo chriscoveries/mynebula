@@ -1,3 +1,4 @@
+import base64
 from contextlib import contextmanager, nullcontext
 import importlib.util
 from io import StringIO
@@ -13,6 +14,11 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "render-autoinstall.py"
+# RFC 8032 public test vector, in the SSH wire format; no private key.
+PUBLIC_KEY = "ssh-ed25519 " + base64.b64encode(
+    b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
+    + bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+).decode("ascii")
 
 
 def load_render():
@@ -200,6 +206,91 @@ class PrepareTests(unittest.TestCase):
         ):
             yield console, read_seed, disk, write
 
+    def test_private_seed_validation_is_shared_before_install_and_firstboot(self):
+        media = load_media()
+        seed = {
+            "admin_public_key": PUBLIC_KEY,
+            "frontend_oneadmin_public_key": PUBLIC_KEY,
+            "disk_serial": "APPROVED_123",
+        }
+        valid = seed | {
+            "tailscale_auth_key": "tskey-auth-fixture",
+            "wifi": {"ssid": "Fixture", "psk": "fixture-password"},
+        }
+        for value in (seed, valid):
+            with patch.object(media, "seed_file", return_value=json.dumps(value).encode()):
+                self.assertEqual(media.read_seed(Path("unused"))[0], value)
+        for update in (
+            {"tailscale_auth_key": 123},
+            {"tailscale_auth_key": "secret-invalid-fixture"},
+            {"wifi": {"ssid": "Fixture", "psk": "short"}},
+            {"wifi": {"ssid": "", "psk": "fixture-password"}},
+            {"wifi": {"ssid": "\ud800", "psk": "fixture-password"}},
+            {"wifi": {"ssid": "Fixture", "psk": "fixture-password", "extra": True}},
+        ):
+            with self.subTest(update=update), patch.object(
+                media, "seed_file", return_value=json.dumps(seed | update).encode()
+            ), self.assertRaises(ValueError) as error:
+                media.read_seed(Path("unused"))
+            self.assertNotIn("secret-invalid-fixture", str(error.exception))
+
+    def test_public_key_validation_uses_native_parser(self):
+        media = load_media()
+        self.assertEqual(media.public_key(PUBLIC_KEY), PUBLIC_KEY)
+        for malformed in (
+            "ssh-ed25519 AAAA",
+            "ssh-rsa " + PUBLIC_KEY.split()[1],
+            PUBLIC_KEY + " comment",
+        ):
+            with self.subTest(malformed=malformed), self.assertRaises(ValueError):
+                media.public_key(malformed)
+        with patch.object(media.subprocess, "run", side_effect=subprocess.TimeoutExpired("ssh-keygen", 5)):
+            with self.assertRaisesRegex(ValueError, "validation timed out"):
+                media.public_key(PUBLIC_KEY)
+
+    def test_duplicate_private_seed_fields_are_refused_at_any_depth(self):
+        media = load_media()
+        for raw in (
+            b'{"disk_serial":"APPROVED_123","disk_serial":"OTHER_456"}',
+            b'{"wifi":{"ssid":"one","ssid":"two"}}',
+        ):
+            with patch.object(media, "seed_file", return_value=raw):
+                with self.assertRaisesRegex(ValueError, "duplicate private.json field"):
+                    media.read_seed(Path("unused"))
+
+    def test_invalid_seed_never_reaches_disk_confirmation(self):
+        seed = {
+            "admin_public_key": PUBLIC_KEY,
+            "frontend_oneadmin_public_key": PUBLIC_KEY,
+            "disk_serial": self.serial,
+        }
+        wifi = {"ssid": "Fixture", "psk": "fixture-password"}
+        cases = [
+            seed | {"admin_public_key": "ssh-ed25519 AAAA"},
+            seed | {"frontend_oneadmin_public_key": "ssh-ed25519 AAAA"},
+            seed | {"tailscale_auth_key": "invalid"},
+            seed | {"wifi": {"ssid": "Fixture", "psk": "short"}},
+            seed | {"wifi": wifi},  # valid seed, no wireless adapter
+        ]
+        for value in cases:
+            with (
+                self.subTest(value=value),
+                patch.object(Path, "read_text", return_value="mynebula.install=1"),
+                patch.object(self.media, "secret_device", return_value="/dev/fixture"),
+                patch.object(self.media, "volume_id", return_value="1234-ABCD"),
+                patch.object(self.media, "mounted", return_value=nullcontext(Path("/fixture"))),
+                patch.object(self.media, "seed_file", return_value=json.dumps(value).encode()),
+                patch.object(self.media, "network_devices", return_value=(["eth0"], [])),
+                patch.object(self.media, "target_snapshot") as disk,
+                patch.object(self.media, "install_console") as console,
+                patch.object(self.media, "write") as write,
+            ):
+                with self.assertRaises(ValueError):
+                    self.media.prepare(Path("autoinstall.yaml"))
+                disk.assert_not_called()
+                console.assert_not_called()
+                write.assert_not_called()
+
     def test_default_boot_does_not_enter_prepare(self):
         with (
             patch.object(Path, "read_text", return_value="quiet splash"),
@@ -336,6 +427,77 @@ class PrepareTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "held"):
                 self.media.stop_before_install()
         self.assertIn("Power-off failed", console.getvalue())
+
+    def test_live_mount_is_matched_by_device_number_before_disk_selection(self):
+        mapped = {"path": "/dev/mapper/ventoy", "maj:min": "253:0"}
+        rows = [
+            {"path": "/dev/sda", "maj:min": "8:0", "type": "disk", "children": [mapped]},
+            {"path": "/dev/sdb", "maj:min": "8:16", "type": "disk", "children": [mapped]},
+        ]
+        with (
+            patch.object(self.media, "run", side_effect=[
+                json.dumps({"blockdevices": rows}), "253:0\n",
+            ]) as run,
+            patch.object(self.media, "install_target", return_value=self.target) as select,
+        ):
+            self.assertEqual(self.media.target_snapshot("/dev/vdb", self.serial), self.target)
+        self.assertEqual(run.call_args.args, (
+            "findmnt", "-n", "-o", "MAJ:MIN", "--mountpoint", "/cdrom",
+        ))
+        select.assert_called_once_with(rows, "/dev/vdb", self.serial, "/dev/mapper/ventoy")
+
+    def test_live_mount_with_unresolved_backing_never_selects_disk(self):
+        mapped = {"path": "/dev/mapper/ventoy", "maj:min": "253:0"}
+        for rows, mount in (
+            ([{"path": "/dev/loop0", "maj:min": "7:0", "type": "loop"}], "7:0"),
+            ([{"path": "/dev/loop0", "maj:min": "7:0", "type": "loop",
+               "children": [mapped]}], "253:0"),
+            ([dict(mapped, type="dm")], "253:0"),
+            ([{"path": "/dev/sda", "maj:min": "8:0", "type": "disk",
+               "children": [mapped]},
+              {"path": "/dev/loop0", "maj:min": "7:0", "type": "loop",
+               "children": [mapped]}], "253:0"),
+        ):
+            with (
+                self.subTest(rows=rows, mount=mount),
+                patch.object(self.media, "run", side_effect=[
+                    json.dumps({"blockdevices": rows}), mount,
+                ]),
+                patch.object(self.media, "install_target") as select,
+            ):
+                with self.assertRaisesRegex(ValueError, "unresolved physical backing"):
+                    self.media.target_snapshot("/dev/vdb", self.serial)
+                select.assert_not_called()
+
+    def test_unknown_or_ambiguous_live_mount_never_selects_disk(self):
+        disk = {"path": "/dev/sr0", "maj:min": "11:0", "type": "rom"}
+        cases = [
+            ([disk], ""), ([disk], "11:0\n11:1"), ([disk], "11:1"),
+            ([disk, {"path": "/dev/other", "maj:min": "11:0"}], "11:0"),
+            ([{"path": "/dev/sr0"}], "11:0"),
+        ]
+        for rows, mount in cases:
+            with (
+                self.subTest(rows=rows, mount=mount),
+                patch.object(self.media, "run", side_effect=[
+                    json.dumps({"blockdevices": rows}), mount,
+                ]),
+                patch.object(self.media, "install_target") as select,
+            ):
+                with self.assertRaises(ValueError):
+                    self.media.target_snapshot("/dev/vdb", self.serial)
+                select.assert_not_called()
+
+    def test_invalid_block_inventory_never_selects_disk(self):
+        for raw in ("{}", "null", '{"blockdevices": null}', "broken"):
+            with (
+                self.subTest(raw=raw),
+                patch.object(self.media, "run", return_value=raw),
+                patch.object(self.media, "install_target") as select,
+            ):
+                with self.assertRaises(ValueError):
+                    self.media.target_snapshot("/dev/vdb", self.serial)
+                select.assert_not_called()
 
     def test_missing_approved_serial_refuses(self):
         with self.assertRaisesRegex(

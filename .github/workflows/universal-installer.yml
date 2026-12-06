@@ -6,7 +6,7 @@ on:
   pull_request:
     # pull_request filters match the base branch; include the safety stack
     # so its exact-head ISO can be qualified without retargeting or merging.
-    branches: [feat/ventoy-26.04-node, sol/usb-confirm-disk, p0/preflight-stop-console]
+    branches: [feat/ventoy-26.04-node, sol/usb-confirm-disk, p0/preflight-stop-console, p0/verify-installer-handoff]
   workflow_dispatch:
 
 permissions:
@@ -74,7 +74,7 @@ jobs:
               # Retry acquisition only, using the same signed indexes and retained
               # verified archives. Do not retry a partially executed dpkg transaction.
               packages=(ca-certificates curl cloud-init dosfstools fdisk gpgv grub-common
-                jq sudo systemd ubuntu-keyring xorriso python3-yaml)
+                jq openssh-client sudo systemd ubuntu-keyring xorriso python3-yaml)
               if ! apt-get --download-only install -y -q --no-install-recommends "${packages[@]}"; then
                 echo "Snapshot acquisition failed; retrying once with the same indexes" >&2
                 sleep 30
