@@ -365,20 +365,36 @@ def install_seed():
 
 
 def target_snapshot(device, serial):
-    rows = json.loads(
-        run(
-            "lsblk",
-            "--bytes",
-            "--json",
-            "--tree",
-            "--output",
-            "PATH,KNAME,TYPE,RO,RM,TRAN,SIZE,MODEL,MAJ:MIN,MOUNTPOINTS",
-        )
-    )["blockdevices"]
-    live_media = run("findmnt", "-n", "-o", "SOURCE", "--mountpoint", "/cdrom").strip()
-    live_media = str(Path(live_media).resolve())
-    return install_target(rows, device, serial, live_media)
-
+    try:
+        rows = json.loads(
+            run(
+                "lsblk",
+                "--bytes",
+                "--json",
+                "--tree",
+                "--output",
+                "PATH,KNAME,TYPE,RO,RM,TRAN,SIZE,MODEL,MAJ:MIN,MOUNTPOINTS",
+            )
+        )["blockdevices"]
+        if not isinstance(rows, list):
+            raise ValueError("invalid block inventory")
+        # Compare kernel device numbers, not source aliases (e.g. device-mapper).
+        live_id = run("findmnt", "-n", "-o", "MAJ:MIN", "--mountpoint", "/cdrom").strip()
+        if not re.fullmatch(r"[0-9]+:[0-9]+", live_id):
+            raise ValueError("cannot identify a unique installer mount device")
+        paths = {
+            child["path"]
+            for row in rows
+            for child in descendants(row)
+            if child["maj:min"] == live_id
+        }
+        if len(paths) != 1 or not all(
+            isinstance(path, str) and path.startswith("/dev/") for path in paths
+        ):
+            raise ValueError("installer mount device missing or ambiguous in block inventory")
+        return install_target(rows, device, serial, paths.pop())
+    except (KeyError, TypeError, AttributeError, RecursionError):
+        raise ValueError("invalid block inventory") from None
 
 def prepare(path):
     if INSTALL_REQUEST not in Path("/proc/cmdline").read_text().split():
