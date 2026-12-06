@@ -429,9 +429,11 @@ class PrepareTests(unittest.TestCase):
         self.assertIn("Power-off failed", console.getvalue())
 
     def test_live_mount_is_matched_by_device_number_before_disk_selection(self):
-        rows = [{"path": "/dev/sda", "maj:min": "8:0", "children": [
-            {"path": "/dev/mapper/ventoy", "maj:min": "253:0"},
-        ]}]
+        mapped = {"path": "/dev/mapper/ventoy", "maj:min": "253:0"}
+        rows = [
+            {"path": "/dev/sda", "maj:min": "8:0", "type": "disk", "children": [mapped]},
+            {"path": "/dev/sdb", "maj:min": "8:16", "type": "disk", "children": [mapped]},
+        ]
         with (
             patch.object(self.media, "run", side_effect=[
                 json.dumps({"blockdevices": rows}), "253:0\n",
@@ -444,8 +446,31 @@ class PrepareTests(unittest.TestCase):
         ))
         select.assert_called_once_with(rows, "/dev/vdb", self.serial, "/dev/mapper/ventoy")
 
+    def test_live_mount_with_unresolved_backing_never_selects_disk(self):
+        mapped = {"path": "/dev/mapper/ventoy", "maj:min": "253:0"}
+        for rows, mount in (
+            ([{"path": "/dev/loop0", "maj:min": "7:0", "type": "loop"}], "7:0"),
+            ([{"path": "/dev/loop0", "maj:min": "7:0", "type": "loop",
+               "children": [mapped]}], "253:0"),
+            ([dict(mapped, type="dm")], "253:0"),
+            ([{"path": "/dev/sda", "maj:min": "8:0", "type": "disk",
+               "children": [mapped]},
+              {"path": "/dev/loop0", "maj:min": "7:0", "type": "loop",
+               "children": [mapped]}], "253:0"),
+        ):
+            with (
+                self.subTest(rows=rows, mount=mount),
+                patch.object(self.media, "run", side_effect=[
+                    json.dumps({"blockdevices": rows}), mount,
+                ]),
+                patch.object(self.media, "install_target") as select,
+            ):
+                with self.assertRaisesRegex(ValueError, "unresolved physical backing"):
+                    self.media.target_snapshot("/dev/vdb", self.serial)
+                select.assert_not_called()
+
     def test_unknown_or_ambiguous_live_mount_never_selects_disk(self):
-        disk = {"path": "/dev/sr0", "maj:min": "11:0"}
+        disk = {"path": "/dev/sr0", "maj:min": "11:0", "type": "rom"}
         cases = [
             ([disk], ""), ([disk], "11:0\n11:1"), ([disk], "11:1"),
             ([disk, {"path": "/dev/other", "maj:min": "11:0"}], "11:0"),

@@ -382,12 +382,17 @@ def target_snapshot(device, serial):
         live_id = run("findmnt", "-n", "-o", "MAJ:MIN", "--mountpoint", "/cdrom").strip()
         if not re.fullmatch(r"[0-9]+:[0-9]+", live_id):
             raise ValueError("cannot identify a unique installer mount device")
-        paths = {
-            child["path"]
+        matches = [
+            (row, child)
             for row in rows
             for child in descendants(row)
             if child["maj:min"] == live_id
-        }
+        ]
+        paths = {child["path"] for _, child in matches}
+        # A file-backed loop device has no physical parent in lsblk's tree.
+        # Do not assume its backing filesystem is on an unrelated disk.
+        if any(row["type"] not in ("disk", "rom") for row, _ in matches):
+            raise ValueError("installer mount has unresolved physical backing")
         if len(paths) != 1 or not all(
             isinstance(path, str) and path.startswith("/dev/") for path in paths
         ):
