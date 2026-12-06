@@ -339,6 +339,8 @@ def validate_receipt(
                     "control_cluster_create_count",
                 ),
             )
+            if row["device_label"] != "device-a":
+                raise InvalidEvidence("approved create is not bound to device-a")
             if any(
                 row[key] is not True
                 for key in (
@@ -733,6 +735,8 @@ def validate_receipt(
                 frontend=False,
                 extra=(
                     "key_label",
+                    "fresh_device_state",
+                    "tailnet_peer_present_before_join",
                     "reusable_key_revoked",
                     "join_attempted",
                     "join_succeeded",
@@ -741,6 +745,8 @@ def validate_receipt(
             if (
                 row["device_label"] != "device-a"
                 or row["key_label"] != device_keys["device-a"]
+                or row["fresh_device_state"] is not True
+                or row["tailnet_peer_present_before_join"] is not False
                 or row["reusable_key_revoked"] is not True
                 or row["join_attempted"] is not True
                 or row["join_succeeded"] is not False

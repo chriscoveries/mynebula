@@ -156,6 +156,8 @@ def receipt():
     evidence["outcomes"]["revoked-key-refused"].update(
         observed_at="2026-12-06T10:20:08Z",
         key_label="key-a",
+        fresh_device_state=True,
+        tailnet_peer_present_before_join=False,
         reusable_key_revoked=True,
         join_attempted=True,
         join_succeeded=False,
@@ -374,6 +376,15 @@ class TestVmMatrixReceipt(unittest.TestCase):
         with self.assertRaisesRegex(matrix.InvalidEvidence, "host-create count"):
             matrix.validate_receipt(evidence, *EXPECTED)
 
+    def test_approved_create_is_bound_to_the_positively_probed_device(self):
+        evidence = receipt()
+        row = evidence["outcomes"]["approved-only-success"]
+        row["device_label"] = "device-b"
+        row["endpoint_label"] = "endpoint-b"
+        row["boot_modes_run"] = ["bios"]
+        with self.assertRaisesRegex(matrix.InvalidEvidence, "approved create"):
+            matrix.validate_receipt(evidence, *EXPECTED)
+
     def test_matrix_has_one_cumulative_host_create_and_separate_cluster_total(self):
         evidence = receipt()
         evidence["host_create_count_total"] = 2
@@ -509,10 +520,16 @@ class TestVmMatrixReceipt(unittest.TestCase):
                     matrix.validate_receipt(evidence, *EXPECTED)
 
     def test_revoked_key_case_names_the_approved_device_key(self):
-        evidence = receipt()
-        evidence["outcomes"]["revoked-key-refused"]["key_label"] = "key-b"
-        with self.assertRaisesRegex(matrix.InvalidEvidence, "revoked key"):
-            matrix.validate_receipt(evidence, *EXPECTED)
+        for field, value in (
+            ("key_label", "key-b"),
+            ("fresh_device_state", False),
+            ("tailnet_peer_present_before_join", True),
+        ):
+            with self.subTest(field=field):
+                evidence = receipt()
+                evidence["outcomes"]["revoked-key-refused"][field] = value
+                with self.assertRaisesRegex(matrix.InvalidEvidence, "revoked key"):
+                    matrix.validate_receipt(evidence, *EXPECTED)
 
     def test_lxcfs_recovery_names_its_prior_report_source(self):
         evidence = receipt()
