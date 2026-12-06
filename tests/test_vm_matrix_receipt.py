@@ -51,6 +51,8 @@ def receipt():
                 "label": "device-a",
                 "identity_label": "identity-a",
                 "console_key_label": "key-a",
+                "initial_join_attempted": True,
+                "initial_join_seed_key_label": "seedkey-a",
                 "endpoint_label": "endpoint-a",
                 "boot_mode": "uefi",
                 "state": "pending",
@@ -60,6 +62,8 @@ def receipt():
                 "label": "device-b",
                 "identity_label": "identity-b",
                 "console_key_label": "key-b",
+                "initial_join_attempted": True,
+                "initial_join_seed_key_label": "seedkey-a",
                 "endpoint_label": "endpoint-b",
                 "boot_mode": "bios",
                 "state": "pending",
@@ -150,12 +154,13 @@ def receipt():
     evidence["outcomes"]["wrong-fingerprint-refused"].update(
         observed_at="2026-12-06T10:04:30Z",
         attempted=True,
-        approval_record_present=False,
+        temporary_record_present=True,
         fingerprint_matched=False,
+        failure_class="host-key-mismatch",
     )
     evidence["outcomes"]["revoked-key-refused"].update(
         observed_at="2026-12-06T10:20:08Z",
-        key_label="key-a",
+        seed_key_label="seedkey-a",
         fresh_device_state=True,
         tailnet_peer_present_before_join=False,
         reusable_key_revoked=True,
@@ -530,9 +535,9 @@ class TestVmMatrixReceipt(unittest.TestCase):
                 with self.assertRaisesRegex(matrix.InvalidEvidence, "SSH policy guard"):
                     matrix.validate_receipt(evidence, *EXPECTED)
 
-    def test_revoked_key_case_names_the_approved_device_key(self):
+    def test_revoked_join_uses_the_original_reusable_seed_key(self):
         for field, value in (
-            ("key_label", "key-b"),
+            ("seed_key_label", "seedkey-b"),
             ("fresh_device_state", False),
             ("tailnet_peer_present_before_join", True),
         ):
@@ -540,6 +545,44 @@ class TestVmMatrixReceipt(unittest.TestCase):
                 evidence = receipt()
                 evidence["outcomes"]["revoked-key-refused"][field] = value
                 with self.assertRaisesRegex(matrix.InvalidEvidence, "revoked key"):
+                    matrix.validate_receipt(evidence, *EXPECTED)
+
+    def test_device_a_chronology_tables_cover_each_device_a_case_once(self):
+        device_a_cases = {
+            name
+            for name, row in receipt()["outcomes"].items()
+            if row["device_label"] == "device-a"
+        }
+        classified = matrix.PRE_APPROVAL_CASES + matrix.APPROVAL_RECORD_CASES
+        self.assertEqual(len(classified), len(set(classified)))
+        self.assertEqual(set(classified), device_a_cases)
+
+    def test_both_original_joins_share_one_reusable_seed_key(self):
+        evidence = receipt()
+        evidence["devices"][1]["initial_join_seed_key_label"] = "seedkey-b"
+        with self.assertRaisesRegex(
+            matrix.InvalidEvidence, "distinct opaque identities"
+        ):
+            matrix.validate_receipt(evidence, *EXPECTED)
+        evidence = receipt()
+        evidence["devices"][0]["initial_join_attempted"] = False
+        with self.assertRaisesRegex(
+            matrix.InvalidEvidence, "both original seed-key joins"
+        ):
+            matrix.validate_receipt(evidence, *EXPECTED)
+
+    def test_wrong_fingerprint_reaches_present_record_verification(self):
+        for field, value in (
+            ("temporary_record_present", False),
+            ("fingerprint_matched", True),
+            ("failure_class", "network-unreachable"),
+        ):
+            with self.subTest(field=field):
+                evidence = receipt()
+                evidence["outcomes"]["wrong-fingerprint-refused"][field] = value
+                with self.assertRaisesRegex(
+                    matrix.InvalidEvidence, "wrong fingerprint"
+                ):
                     matrix.validate_receipt(evidence, *EXPECTED)
 
     def test_lxcfs_recovery_names_its_prior_report_source(self):

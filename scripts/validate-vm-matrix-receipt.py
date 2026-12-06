@@ -42,6 +42,7 @@ APPROVAL_RECORD_CASES = (
 )
 LABELS = ("device-a", "device-b")
 KEY_LABELS = ("key-a", "key-b")
+SEED_KEY_LABEL = re.compile(r"seedkey-[a-z]")
 ENDPOINT_LABELS = ("endpoint-a", "endpoint-b")
 BOOT_LABEL = re.compile(r"boot-[a-z]")
 ENDPOINT_LABEL = re.compile(r"endpoint-[a-z]")
@@ -242,7 +243,7 @@ def validate_receipt(
         raise InvalidEvidence("receipt must describe two devices")
     seen_labels, seen_identities, seen_keys = [], [], []
     seen_endpoints, seen_boot_modes = [], []
-    device_identities, device_keys, device_pending_at = {}, {}, {}
+    device_identities, device_keys, device_seed_keys, device_pending_at = {}, {}, {}, {}
     device_endpoints, device_boot_modes = {}, {}
     for device in devices:
         _keys(
@@ -251,6 +252,8 @@ def validate_receipt(
                 "label",
                 "identity_label",
                 "console_key_label",
+                "initial_join_attempted",
+                "initial_join_seed_key_label",
                 "endpoint_label",
                 "boot_mode",
                 "state",
@@ -268,6 +271,14 @@ def validate_receipt(
         ) or not KEY_IDENTITY.fullmatch(device["console_key_label"]):
             raise InvalidEvidence("console key labels must be redacted aliases")
         if not isinstance(
+            device["initial_join_seed_key_label"], str
+        ) or not SEED_KEY_LABEL.fullmatch(device["initial_join_seed_key_label"]):
+            raise InvalidEvidence(
+                "initial join seed-key labels must be redacted aliases"
+            )
+        if device["initial_join_attempted"] is not True:
+            raise InvalidEvidence("both original seed-key joins must be represented")
+        if not isinstance(
             device["endpoint_label"], str
         ) or not ENDPOINT_LABEL.fullmatch(device["endpoint_label"]):
             raise InvalidEvidence("endpoint labels must be redacted aliases")
@@ -279,6 +290,7 @@ def validate_receipt(
         seen_labels.append(device["label"])
         seen_identities.append(device["identity_label"])
         seen_keys.append(device["console_key_label"])
+        device_seed_keys[device["label"]] = device["initial_join_seed_key_label"]
         seen_endpoints.append(device["endpoint_label"])
         seen_boot_modes.append(device["boot_mode"])
         device_identities[device["label"]] = device["identity_label"]
@@ -290,6 +302,7 @@ def validate_receipt(
         set(seen_labels) != set(LABELS)
         or len(set(seen_identities)) != 2
         or set(seen_keys) != set(KEY_LABELS)
+        or len(set(device_seed_keys.values())) != 1
         or set(seen_endpoints) != set(ENDPOINT_LABELS)
         or set(seen_boot_modes) != {"uefi", "bios"}
     ):
@@ -735,13 +748,19 @@ def validate_receipt(
                 row,
                 disk=False,
                 frontend=False,
-                extra=("attempted", "approval_record_present", "fingerprint_matched"),
+                extra=(
+                    "attempted",
+                    "temporary_record_present",
+                    "fingerprint_matched",
+                    "failure_class",
+                ),
             )
             if (
                 row["device_label"] != "device-a"
                 or row["attempted"] is not True
-                or row["approval_record_present"] is not False
+                or row["temporary_record_present"] is not True
                 or row["fingerprint_matched"] is not False
+                or row["failure_class"] != "host-key-mismatch"
             ):
                 raise InvalidEvidence("wrong fingerprint was accepted")
         elif name == "revoked-key-refused":
@@ -751,7 +770,7 @@ def validate_receipt(
                 disk=False,
                 frontend=False,
                 extra=(
-                    "key_label",
+                    "seed_key_label",
                     "fresh_device_state",
                     "tailnet_peer_present_before_join",
                     "reusable_key_revoked",
@@ -761,7 +780,7 @@ def validate_receipt(
             )
             if (
                 row["device_label"] != "device-a"
-                or row["key_label"] != device_keys["device-a"]
+                or row["seed_key_label"] != device_seed_keys["device-a"]
                 or row["fresh_device_state"] is not True
                 or row["tailnet_peer_present_before_join"] is not False
                 or row["reusable_key_revoked"] is not True
