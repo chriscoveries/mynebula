@@ -17,7 +17,7 @@ jobs:
     # The LXC postinst loads kernel modules; a Docker rootfs cannot prove this.
     # Live package qualification on a disposable guest, not an ISO build input.
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 60
     steps:
       - name: Verify signed Ubuntu cloud image and qualify native LXC packages in a VM
         shell: bash
@@ -229,6 +229,60 @@ jobs:
           verify_proof
           test "$(attach_proof cat /tmp/proof)" = persisted
           stop_proof
+          # Arm a CI-only boot verifier without starting it on this boot.
+          cat /proc/sys/kernel/random/boot_id > "$proof/first-boot-id"
+          {
+            printf '#!/bin/bash\nset -euo pipefail\nexec >/dev/ttyS0 2>&1\n'
+            printf 'proof=%q\nrootfs=%q\n' "$proof" "$rootfs"
+            declare -f check_package_state start_proof attach_proof verify_proof stop_proof
+            cat <<'REBOOT'
+          trap 'rc=$?; if (( rc != 0 )); then printf "\nMYNEBULA_LXC_REBOOT_FAIL=%s\n" "$rc"; fi; sync; systemctl poweroff --no-block' EXIT
+          first_boot=$(cat "$proof/first-boot-id")
+          current_boot=$(cat /proc/sys/kernel/random/boot_id)
+          [[ "$first_boot" =~ ^[0-9a-f-]{36}$ && "$current_boot" =~ ^[0-9a-f-]{36}$ ]]
+          test "$first_boot" != "$current_boot"
+          check_package_state opennebula-node-lxc 7.4.1-1 opennebula-node-kvm opennebula-common opennebula-rubygems lxc
+          test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs
+          # No start or Wants= here: prove normal enabled service activation.
+          systemctl is-enabled lxcfs.service
+          ready=false
+          for attempt in {1..30}; do
+            if systemctl is-active --quiet lxcfs.service &&
+               findmnt -rn --mountpoint /var/lib/lxcfs -o FSTYPE | grep -qx 'fuse.lxcfs' &&
+               timeout 5 grep -q '^MemTotal:' /var/lib/lxcfs/proc/meminfo; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if ! "$ready"; then
+            systemctl status lxcfs.service --no-pager --full || true
+            journalctl -u lxcfs.service -b --no-pager -n 80 || true
+            exit 1
+          fi
+          start_proof
+          verify_proof
+          test "$(attach_proof cat /tmp/proof)" = persisted
+          stop_proof
+          printf '\nMYNEBULA_LXC_REBOOT_PASS\n'
+          REBOOT
+          } > /usr/local/sbin/mynebula-ci-reboot-proof
+          chmod 0700 /usr/local/sbin/mynebula-ci-reboot-proof
+          bash -n /usr/local/sbin/mynebula-ci-reboot-proof
+          cat > /etc/systemd/system/mynebula-ci-reboot-proof.service <<'UNIT'
+          [Unit]
+          Description=Disposable MyNebula LXC second-boot verification
+          After=lxcfs.service
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/local/sbin/mynebula-ci-reboot-proof
+          TimeoutStartSec=240
+          [Install]
+          WantedBy=multi-user.target
+          UNIT
+          systemctl daemon-reload
+          systemctl enable mynebula-ci-reboot-proof.service
+          systemctl is-enabled mynebula-ci-reboot-proof.service
           printf '\nMYNEBULA_LXC_NATIVE_GUEST_PASS\n'
           printf '\nMYNEBULA_LXC_PACKAGE_PASS\n'
           GUEST
@@ -252,20 +306,31 @@ jobs:
             accel=(-accel kvm -cpu host)
           fi
           # No shared folders, host devices, SSH forwarding or frontend credentials.
-          timeout --kill-after=30s 35m qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 2 -m 4096 \
-            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
-            -drive if=pflash,format=raw,file=vars.fd \
-            -drive if=virtio,format=qcow2,file="$image" \
-            -drive if=virtio,format=raw,readonly=on,file=seed.img \
-            -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
-            -display none -monitor none -serial stdio -no-reboot 2>&1 | tee serial.log
+          boot_vm() {
+            timeout --kill-after=30s "$1" qemu-system-x86_64 -machine q35 "${accel[@]}" -smp 2 -m 4096 \
+              -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+              -drive if=pflash,format=raw,file=vars.fd \
+              -drive if=virtio,format=qcow2,file="$image" \
+              -drive if=virtio,format=raw,readonly=on,file=seed.img \
+              -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+              -display none -monitor none -serial stdio -no-reboot 2>&1 | tee "$2"
+          }
+          boot_vm 35m serial.log
           tr -d '\r' < serial.log > serial-clean.log
           test "$(grep -Fxc MYNEBULA_LXC_PACKAGE_PASS serial-clean.log)" -eq 1
           test "$(grep -Fxc MYNEBULA_LXC_NATIVE_GUEST_PASS serial-clean.log)" -eq 1
           if grep -q '^MYNEBULA_LXC_PACKAGE_FAIL=' serial-clean.log; then
             exit 1
           fi
-          echo 'Native LXC package, LXCFS and local unprivileged static-rootfs start/stop/restart, UID/GID map, AppArmor, private network namespace and cgroup settings passed; OpenNebula frontend guest lifecycle remains untested.' >> "$GITHUB_STEP_SUMMARY"
+          # Cold boot the same writable guest disk after the first poweroff.
+          # Retain the same NoCloud identity; do not reset cloud-init state.
+          boot_vm 8m reboot.log
+          tr -d '\r' < reboot.log > reboot-clean.log
+          test "$(grep -Fxc MYNEBULA_LXC_REBOOT_PASS reboot-clean.log)" -eq 1
+          if grep -Eq '^MYNEBULA_LXC_(REBOOT_FAIL=|PACKAGE_FAIL=|PACKAGE_PASS$|NATIVE_GUEST_PASS$)' reboot-clean.log; then
+            exit 1
+          fi
+          echo 'Native LXC package, LXCFS, unprivileged static-rootfs lifecycle, UID/GID map, AppArmor, private network namespace, cgroup settings and persistence across a fresh host boot passed; OpenNebula frontend guest lifecycle remains untested.' >> "$GITHUB_STEP_SUMMARY"
 
   build:
     needs: lxc-package
