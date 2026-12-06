@@ -26,6 +26,9 @@ menuentry 'Boot existing disk' --id mynebula-local {
             fi
         fi
     else
+        insmod part_gpt
+        insmod part_msdos
+        insmod ext2
         set installer_root=$root
         set installer_prefix=$prefix
         for boot_dir in /boot/grub /grub; do

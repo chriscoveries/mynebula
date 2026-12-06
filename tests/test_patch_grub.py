@@ -52,6 +52,16 @@ class GrubTests(unittest.TestCase):
             "linux /casper/vmlinuz autoinstall mynebula.install=1 ---", installer
         )
 
+        efi, bios = existing.split("    else\n", 1)
+        search, loader = bios.split(
+            'search --no-floppy --file --set=installed "$boot_dir/grubenv"', 1
+        )
+        for module in ("part_gpt", "part_msdos", "ext2"):
+            self.assertIn(f"        insmod {module}\n", search)
+            self.assertNotIn(f"insmod {module}", efi)
+        self.assertIn("set root=$installed", loader)
+        self.assertIn('configfile "$boot_dir/grub.cfg"', loader)
+
     def test_universal_refuses_an_unrecognized_iso(self):
         with self.assertRaisesRegex(ValueError, "kernel or initrd entry is absent"):
             load_patch().universal_menu(" linux /casper/vmlinuz ---\n")
